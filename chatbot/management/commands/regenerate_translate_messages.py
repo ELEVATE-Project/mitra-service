@@ -1,7 +1,7 @@
 """
 Re-(translate/transliterate) stored chats for given state-machine stage(s) (all stages
-when --statemachine is omitted), then delete +
-regenerate the affected Story/StoryTranslation via create_story_object
+when --statemachine is omitted), then regenerate
+the affected Story/StoryTranslation in place via create_story_object
 (--report-version 1, default) or generate_story (--report-version 2).
 
 Usage
@@ -21,17 +21,20 @@ Usage
 
 See --help for the full argument list.
 
-Delete + regenerate safety
----------------------------
-Step 2 snapshots then deletes the session's Story/StoryTranslation rows in a
-short atomic block, commits, and only then calls the report generator
-(create_story_object / generate_story) OUTSIDE any transaction -- both do
-LLM round trips + their own DB writes and must not hold a connection/locks
-open for minutes. If generation fails (error_msg, or a raised exception --
-a raise aborts the retry loop immediately) after MAX_REPORT_ATTEMPTS, the
-snapshot is re-inserted via bulk_create (new PKs; created_at/updated_at
-become "now", not the original values). If the restore itself fails, it is
-logged at CRITICAL with the snapshot dict for manual recovery.
+Regenerate-in-place safety
+--------------------------
+Step 2 never deletes the Story. It calls the report generator
+(create_story_object / generate_story) directly, OUTSIDE any transaction --
+both do LLM round trips + their own DB writes and must not hold a
+connection/locks open for minutes. The flow savers look up the existing
+Story by session and update it, StoryTranslation is updated via
+get_or_create / existing-row reuse, and the PDF StoryMedia via
+update_or_create. The Story keeps its PK, so StoryMedia (+ S3 files),
+StoryTag and Project.story links stay attached.
+
+If generation fails (error_msg, or a raised exception -- a raise aborts the
+retry loop immediately) after MAX_REPORT_ATTEMPTS, the existing report is
+left as-is (possibly partially updated, if a saver failed mid-way).
 """
 
 from functools import lru_cache
@@ -54,8 +57,6 @@ from chatbot.models import (
     ChatType,
     Flow,
     SessionFlowName,
-    Story,
-    StoryTranslation,
     Voice,
     VoiceType,
 )
@@ -116,7 +117,7 @@ class Command(BaseCommand):
     help = (
         "Re-translate/transliterate stored chats (per stage text_conversion_type) "
         "for given state-machine stages (all stages if --statemachine omitted), then "
-        "delete and regenerate the affected reports."
+        "regenerate the affected reports in place."
     )
 
     MAX_REPORT_ATTEMPTS = 3
@@ -376,7 +377,7 @@ class Command(BaseCommand):
                 route, t_success, t_failed, t_skipped, len(affected_sessions),
             )
 
-        # =========================== STEP 2: delete + regenerate ============= #
+        # =========================== STEP 2: regenerate in place ============= #
         if skip_report:
             self.stdout.write("  Step 2 skipped (--skip-report).")
             return len(affected_sessions), 0, 0
@@ -432,7 +433,7 @@ class Command(BaseCommand):
         return self._story_voice_cache[key]
 
     def _regenerate_session(self, session, dry_run):
-        """Guard, then delete + regenerate the report for one session.
+        """Guard, then regenerate the report for one session in place.
         Returns True on success, False on failure/skip."""
         chat_session = ChatSession.objects.filter(session=session).first()
         if not chat_session:
@@ -450,8 +451,8 @@ class Command(BaseCommand):
             session, profile_id, flow, language, self.entry_label,
         )
 
-        # ---- Guards run BEFORE delete, so a session that can't be safely
-        # regenerated is skipped untouched -- nothing is deleted. ------------
+        # ---- Guards run BEFORE generation, so a session that can't be safely
+        # regenerated is skipped untouched. ----------------------------------
         if self.entry_label == "v2" and not flow_row:
             self.stdout.write(self.style.ERROR(
                 f"  Skipping session={session}: no active Flow row with a story_bot for flow='{flow}'."
@@ -479,23 +480,14 @@ class Command(BaseCommand):
 
         if dry_run:
             self.stdout.write(
-                f"  [dry-run] would delete Story/StoryTranslation and regenerate "
+                f"  [dry-run] would regenerate in place "
                 f"session={session} flow={flow} language={language} entrypoint={self.entry_label}"
             )
             return True
 
-        # ---- Snapshot + delete in a short atomic block, commit, THEN call the
-        # generator outside any transaction (LLM round trips must not hold a
-        # DB connection/locks open). On failure, restore the snapshot. -------
-        story_snapshot, translation_snapshot = self._snapshot_story(session)
-        with transaction.atomic():
-            deleted_translations, _ = StoryTranslation.objects.filter(story__session=session).delete()
-            deleted_stories, _ = Story.objects.filter(session=session).delete()
-        logger.info(
-            "[regen] step2 session=%s deleted stories=%s story_translations=%s",
-            session, deleted_stories, deleted_translations,
-        )
-
+        # ---- Call the generator outside any transaction (LLM round trips must
+        # not hold a DB connection/locks open). Savers update the existing
+        # Story in place -- no delete, so media/tags/links are preserved. ----
         fatal_exc = None
         for attempt in range(1, self.MAX_REPORT_ATTEMPTS + 1):
             try:
@@ -537,66 +529,14 @@ class Command(BaseCommand):
 
         if fatal_exc is not None:
             self.stdout.write(self.style.ERROR(
-                f"  Exception session={session}: {fatal_exc}. Restoring original Story from snapshot."
+                f"  Exception session={session}: {fatal_exc}. Existing report left as-is."
             ))
         else:
             self.stdout.write(self.style.ERROR(
                 f"  Report failed session={session} ({self.entry_label}) after "
-                f"{self.MAX_REPORT_ATTEMPTS} attempts. Restoring original Story from snapshot."
+                f"{self.MAX_REPORT_ATTEMPTS} attempts. Existing report left as-is."
             ))
-        self._restore_story_snapshot(session, story_snapshot, translation_snapshot)
         return False
-
-    # ------------------------------------------------------------------ #
-    def _snapshot_story(self, session):
-        """DB column dicts (via .values()) for the session's Story + StoryTranslation
-        rows, captured before delete so they can be restored on generation failure."""
-        story_snapshot = list(Story.objects.filter(session=session).values())
-        translation_snapshot = list(
-            StoryTranslation.objects.filter(story__session=session).values()
-        )
-        return story_snapshot, translation_snapshot
-
-    def _restore_story_snapshot(self, session, story_snapshot, translation_snapshot):
-        """Re-insert a snapshot taken by _snapshot_story via bulk_create (fresh PKs;
-        created_at/updated_at become "now", auto_now(_add) fields aren't preserved).
-        Logs CRITICAL with the raw snapshot if the restore itself fails."""
-        if not story_snapshot:
-            return
-        try:
-            with transaction.atomic():
-                new_stories = []
-                for row in story_snapshot:
-                    row = dict(row)
-                    row.pop("id", None)
-                    new_stories.append(Story(**row))
-                Story.objects.bulk_create(new_stories)
-                restored_story = Story.objects.get(session=session)
-
-                new_translations = []
-                for row in translation_snapshot:
-                    row = dict(row)
-                    row.pop("id", None)
-                    row["story_id"] = restored_story.pk
-                    new_translations.append(StoryTranslation(**row))
-                if new_translations:
-                    StoryTranslation.objects.bulk_create(new_translations)
-
-            self.stdout.write(self.style.WARNING(f"  Restored original Story for session={session}."))
-            logger.info(
-                "[regen] step2 session=%s snapshot restored, new story_id=%s translations=%s",
-                session, restored_story.pk, len(translation_snapshot),
-            )
-        except Exception as exc:  # noqa: BLE001
-            self.stdout.write(self.style.ERROR(
-                f"  !!! MANUAL RECOVERY NEEDED !!! session={session}: restore failed: {exc}"
-            ))
-            logger.critical(
-                "[regen] step2 session=%s RESTORE FAILED, session has NO Story and snapshot is "
-                "about to be lost -- manual recovery needed. error=%s story_snapshot=%r "
-                "translation_snapshot=%r",
-                session, exc, story_snapshot, translation_snapshot, exc_info=True,
-            )
 
     # ------------------------------------------------------------------ #
     def _summary(self, affected, r_success, r_failed, dry_run):
