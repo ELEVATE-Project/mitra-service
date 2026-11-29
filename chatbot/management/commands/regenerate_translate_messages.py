@@ -21,6 +21,19 @@ Usage
 
 See --help for the full argument list.
 
+CSV output
+----------
+Every run writes two CSVs into --output-dir (default
+./translation_report_<YYYYmmdd_HHMMSS>), one row per item, written to disk every
+200 rows and on exit (also on exception), so at most 199 rows are held in memory:
+
+    chats.csv    -- chat_id,session,status,error   (updated / failed / skipped / dry_run)
+    reports.csv  -- story_id,session,status,error  (success / failed / skipped / dry_run)
+
+error holds the failure/skip reason (exception str, generator error_msg,
+provider status, guard reason); blank on success. story_id is blank unless
+generation succeeded.
+
 Regenerate-in-place safety
 --------------------------
 Step 2 never deletes the Story. It calls the report generator
@@ -37,8 +50,10 @@ retry loop immediately) after MAX_REPORT_ATTEMPTS, the existing report is
 left as-is (possibly partially updated, if a saver failed mid-way).
 """
 
+import csv
 from functools import lru_cache
 import logging
+import os
 
 from collections import namedtuple
 from datetime import datetime, time
@@ -80,6 +95,40 @@ SESSION_TYPE_TO_FLOW = {
 }
 
 DateArg = namedtuple("DateArg", ["value", "has_time"])
+
+CHAT_CSV_FIELDS = ["chat_id", "session", "status", "error"]
+REPORT_CSV_FIELDS = ["story_id", "session", "status", "error"]
+CSV_BATCH_SIZE = 200
+
+
+class BatchedCsvWriter:
+    """Append rows to a CSV, buffering at most `batch_size` rows in memory.
+    Buffer is written + flushed to disk each time it fills, and on close()."""
+
+    def __init__(self, path, fieldnames, batch_size=CSV_BATCH_SIZE):
+        self._fh = open(path, "w", newline="", encoding="utf-8")
+        self._writer = csv.DictWriter(self._fh, fieldnames=fieldnames, extrasaction="raise")
+        self._writer.writeheader()
+        self._fh.flush()
+        self._batch_size = batch_size
+        self._buffer = []
+
+    def add(self, row):
+        self._buffer.append(row)
+        if len(self._buffer) >= self._batch_size:
+            self.flush()
+
+    def flush(self):
+        if self._buffer:
+            self._writer.writerows(self._buffer)
+            self._buffer.clear()
+        self._fh.flush()
+
+    def close(self):
+        try:
+            self.flush()
+        finally:
+            self._fh.close()
 
 
 def parse_date_arg(raw):
@@ -136,9 +185,38 @@ class Command(BaseCommand):
         parser.add_argument("--skip-report", action="store_true")
         parser.add_argument("--limit", type=int, default=100)
         parser.add_argument("--dry-run", action="store_true")
+        parser.add_argument(
+            "--output-dir", type=str, default=None,
+            help="Dir for chats.csv / reports.csv (default: ./translation_report_<YYYYmmdd_HHMMSS>).",
+        )
+
+    # ------------------------------------------------------------------ #
+    def _open_csv_writers(self, output_dir):
+        os.makedirs(output_dir, exist_ok=True)
+        self._chat_csv = BatchedCsvWriter(os.path.join(output_dir, "chats.csv"), CHAT_CSV_FIELDS)
+        self._report_csv = BatchedCsvWriter(os.path.join(output_dir, "reports.csv"), REPORT_CSV_FIELDS)
+
+    def _close_csv_writers(self):
+        for w in (getattr(self, "_chat_csv", None), getattr(self, "_report_csv", None)):
+            if w is not None:
+                w.close()
+
+    def _log_chat(self, **row):
+        self._chat_csv.add(row)
+
+    def _log_report(self, **row):
+        self._report_csv.add(row)
 
     # ------------------------------------------------------------------ #
     def handle(self, *args, **opts):
+        output_dir = opts["output_dir"] or f"translation_report_{datetime.now():%Y%m%d_%H%M%S}"
+        self._open_csv_writers(output_dir)
+        try:
+            self._handle(output_dir, **opts)
+        finally:
+            self._close_csv_writers()
+
+    def _handle(self, output_dir, **opts):
         # Empty list = no stage filter (all stages).
         stages = [s.strip() for s in (opts["statemachine"] or "").split(",") if s.strip()]
 
@@ -166,11 +244,14 @@ class Command(BaseCommand):
 
         logger.info(
             "[regen] START routes=%s stages=%s from=%s to=%s session_types=%s sessions=%s "
-            "skip_text_conversion=%s skip_report=%s limit=%s dry_run=%s bot_profile_id=%s report_version=%s",
+            "skip_text_conversion=%s skip_report=%s limit=%s dry_run=%s bot_profile_id=%s report_version=%s "
+            "output_dir=%s",
             routes, stages or "ALL", opts["timestamp_from"], opts["timestamp_to"],
             session_types or "ANY", session_ids or "ANY",
             skip_text_conversion, skip_report, limit, dry_run, self.bot_profile_id, self.report_version,
+            os.path.abspath(output_dir),
         )
+        self.stdout.write(f"CSV output dir: {os.path.abspath(output_dir)}")
 
         g_affected = g_r_success = g_r_failed = 0
         for route in routes:
@@ -186,6 +267,7 @@ class Command(BaseCommand):
             g_r_failed += r_failed
 
         self._summary(g_affected, g_r_success, g_r_failed, dry_run)
+        self.stdout.write(f"CSV report: {os.path.abspath(output_dir)}")
 
     # ------------------------------------------------------------------ #
     def _process_route(self, route, stages, date_from, date_to, session_types,
@@ -287,6 +369,10 @@ class Command(BaseCommand):
                 is_sentence=True,
                 voice_provider=voice_provider,
             )
+            # transliterate_text returns status 500 with original text (exception) or
+            # "No provider found!" as content on failure; reject before normalizing.
+            if not response or response.get("status") != 200:
+                return None, response
             return get_transliteration_output(response), response
 
         # ============ STEP 1: re-convert (translate/transliterate) ============ #
@@ -299,7 +385,12 @@ class Command(BaseCommand):
         else:
             for chat in chats.iterator():
                 lang = session_language.get(chat.session)
+
+                def log_chat(status, error=""):
+                    self._log_chat(chat_id=chat.id, session=chat.session, status=status, error=error)
+
                 if not lang:
+                    log_chat("skipped", "no language on ChatSession")
                     t_skipped += 1
                     logger.warning(
                         "[regen] step1 chat_id=%s session=%s skipped: no language on ChatSession",
@@ -314,6 +405,7 @@ class Command(BaseCommand):
                     self.stdout.write(self.style.WARNING(
                         f"  ChatSession '{chat.session}' missing, skipping chat {chat.id}"
                     ))
+                    log_chat("failed", "ChatSession row missing")
                     t_failed += 1
                     logger.error(
                         "[regen] step1 chat_id=%s session=%s stage=%s FAILED: ChatSession row missing",
@@ -331,6 +423,7 @@ class Command(BaseCommand):
                         else f"no Voice for {conversion_type} language='{lang}' on bot {chat_session.company_bot_id}"
                     )
                     self.stdout.write(self.style.WARNING(f"  Skipping chat {chat.id}: {reason}"))
+                    log_chat("failed", reason)
                     t_failed += 1
                     logger.error(
                         "[regen] step1 chat_id=%s session=%s lang=%s stage=%s route=%s FAILED: %s",
@@ -339,6 +432,7 @@ class Command(BaseCommand):
                     continue
 
                 if dry_run:
+                    log_chat("dry_run")
                     affected_sessions.add(chat.session)
                     t_success += 1
                     continue
@@ -358,12 +452,14 @@ class Command(BaseCommand):
                     with transaction.atomic():
                         chat.save(update_fields=["translated_message"])
                         chat_session.save(update_fields=["updated_at"])
+                    log_chat("updated")
                     affected_sessions.add(chat.session)
                     t_success += 1
                 else:
                     self.stdout.write(self.style.ERROR(
                         f"  {conversion_type} failed for chat {chat.id}: provider status={response_status}"
                     ))
+                    log_chat("failed", f"{conversion_type} empty output, provider_status={response_status}")
                     t_failed += 1
                     logger.error(
                         "[regen] step1 chat_id=%s session=%s lang=%s conversion=%s FAILED: "
@@ -437,10 +533,14 @@ class Command(BaseCommand):
     def _regenerate_session(self, session, dry_run):
         """Guard, then regenerate the report for one session in place.
         Returns True on success, False on failure/skip."""
+        def log_report(status, story_id="", error=""):
+            self._log_report(story_id=story_id, session=session, status=status, error=error)
+
         chat_session = ChatSession.objects.filter(session=session).first()
         if not chat_session:
             self.stdout.write(self.style.WARNING(f"  ChatSession '{session}' missing, skip."))
             logger.error("[regen] step2 session=%s FAILED: ChatSession row missing", session)
+            log_report("failed", error="ChatSession row missing")
             return False
 
         profile_id = chat_session.profile_id
@@ -460,6 +560,7 @@ class Command(BaseCommand):
                 f"  Skipping session={session}: no active Flow row with a story_bot for flow='{flow}'."
             ))
             logger.error("[regen] step2 session=%s flow=%s SKIPPED: no active Flow row with story_bot", session, flow)
+            log_report("skipped", error="no active Flow row with story_bot")
             return False
 
         if not profile_id:
@@ -467,6 +568,7 @@ class Command(BaseCommand):
                 f"  Skipping session={session}: v2 regeneration needs a profile, but profile_id is empty."
             ))
             logger.error("[regen] step2 session=%s flow=%s SKIPPED: v2 requires profile_id", session, flow)
+            log_report("skipped", error="profile_id empty")
             return False
 
         if not self._story_bot_can_transliterate(flow, language, flow_row):
@@ -478,6 +580,7 @@ class Command(BaseCommand):
                 "[regen] step2 session=%s flow=%s language=%s SKIPPED: no Transliterate Voice on story bot",
                 session, flow, language,
             )
+            log_report("skipped", error="no Transliterate Voice on story bot")
             return False
 
         if dry_run:
@@ -485,12 +588,14 @@ class Command(BaseCommand):
                 f"  [dry-run] would regenerate in place "
                 f"session={session} flow={flow} language={language} entrypoint={self.entry_label}"
             )
+            log_report("dry_run")
             return True
 
         # ---- Call the generator outside any transaction (LLM round trips must
         # not hold a DB connection/locks open). Savers update the existing
         # Story in place -- no delete, so media/tags/links are preserved. ----
         fatal_exc = None
+        error_msg = error_type = None
         for attempt in range(1, self.MAX_REPORT_ATTEMPTS + 1):
             try:
                 story_id, _content, error_msg, error_type = self.entry_fn(
@@ -520,6 +625,7 @@ class Command(BaseCommand):
                     "entrypoint=%s attempt=%s",
                     session, story_id, flow, language, self.entry_label, attempt,
                 )
+                log_report("success", story_id=story_id)
                 return True
 
             logger.error(
@@ -533,11 +639,13 @@ class Command(BaseCommand):
             self.stdout.write(self.style.ERROR(
                 f"  Exception session={session}: {fatal_exc}. Existing report left as-is."
             ))
+            log_report("failed", error=f"{type(fatal_exc).__name__}: {fatal_exc}")
         else:
             self.stdout.write(self.style.ERROR(
                 f"  Report failed session={session} ({self.entry_label}) after "
                 f"{self.MAX_REPORT_ATTEMPTS} attempts. Existing report left as-is."
             ))
+            log_report("failed", error=f"{error_type}: {error_msg}")
         return False
 
     # ------------------------------------------------------------------ #
