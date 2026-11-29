@@ -45,6 +45,10 @@ get_or_create / existing-row reuse, and the PDF StoryMedia via
 update_or_create. The Story keeps its PK, so StoryMedia (+ S3 files),
 StoryTag and Project.story links stay attached.
 
+Only sessions with session_status=COMPLETED get a report regenerated (the
+generators mark the session COMPLETED as a side effect); in-progress sessions
+are skipped in step 2 but still get their chats re-converted in step 1.
+
 If generation fails (error_msg, or a raised exception -- a raise aborts the
 retry loop immediately) after MAX_REPORT_ATTEMPTS, the existing report is
 left as-is (possibly partially updated, if a saver failed mid-way).
@@ -69,6 +73,7 @@ from chatbot.models import (
     CompanyBot,
     CompanyChat,
     ChatSession,
+    ChatStatus,
     ChatType,
     Flow,
     SessionFlowName,
@@ -541,6 +546,19 @@ class Command(BaseCommand):
             self.stdout.write(self.style.WARNING(f"  ChatSession '{session}' missing, skip."))
             logger.error("[regen] step2 session=%s FAILED: ChatSession row missing", session)
             log_report("failed", error="ChatSession row missing")
+            return False
+
+        # Generators set session_status=COMPLETED as a side effect; never run
+        # them on an in-progress session (Step 1 chat conversion still applies).
+        if chat_session.session_status != ChatStatus.COMPLETED:
+            self.stdout.write(self.style.WARNING(
+                f"  Skipping session={session}: session_status={chat_session.session_status}, not COMPLETED."
+            ))
+            logger.warning(
+                "[regen] step2 session=%s SKIPPED: session_status=%s not COMPLETED",
+                session, chat_session.session_status,
+            )
+            log_report("skipped", error=f"session_status={chat_session.session_status} not COMPLETED")
             return False
 
         profile_id = chat_session.profile_id
