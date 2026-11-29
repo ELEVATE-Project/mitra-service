@@ -344,10 +344,12 @@ class Command(BaseCommand):
                     continue
 
                 output, response = convert(chat.message, lang, voice_provider, conversion_type)
+                # No chat bodies / raw provider responses in logs -- ids + outcome only.
+                response_status = response.get("status") if isinstance(response, dict) else None
                 logger.info(
-                    "[regen] step1 chat_id=%s session=%s lang=%s stage=%s conversion=%s source=%r old=%r new=%r",
+                    "[regen] step1 chat_id=%s session=%s lang=%s stage=%s conversion=%s outcome=%s",
                     chat.id, chat.session, lang, chat.stage, conversion_type,
-                    chat.message, chat.translated_message, output,
+                    "converted" if output else "empty_output",
                 )
                 if output:
                     chat.translated_message = output
@@ -360,13 +362,13 @@ class Command(BaseCommand):
                     t_success += 1
                 else:
                     self.stdout.write(self.style.ERROR(
-                        f"  {conversion_type} failed for chat {chat.id}: {response}"
+                        f"  {conversion_type} failed for chat {chat.id}: provider status={response_status}"
                     ))
                     t_failed += 1
                     logger.error(
                         "[regen] step1 chat_id=%s session=%s lang=%s conversion=%s FAILED: "
-                        "empty output, raw_response=%r",
-                        chat.id, chat.session, lang, conversion_type, response,
+                        "empty output, provider_status=%s",
+                        chat.id, chat.session, lang, conversion_type, response_status,
                     )
 
             self.stdout.write(
