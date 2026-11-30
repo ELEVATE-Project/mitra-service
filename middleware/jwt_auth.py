@@ -39,23 +39,23 @@ class JWTAuthMiddleware:
                 self.key,
                 algorithms=[self.algorithm],
                 options={"require": ["exp"]},
-            )
+            )          
         except jwt.ExpiredSignatureError:
             request.auth_error = "Token expired"
             return
         except jwt.PyJWTError:
-            request.auth_error = "Invalid token"
+            request.auth_error = "Invalid token signature"
             return
 
         # Validate the data claim before accessing its fields.
         data = claims.get("data")
         if not isinstance(data, dict):
-            request.auth_error = "Invalid token"
+            request.auth_error = "Invalid token data"
             return
 
         user_id = data.get("id")
         if user_id is None:
-            request.auth_error = "Invalid token"
+            request.auth_error = "Invalid token user ID"
             return
 
         # Attach authenticated user information to the request.
