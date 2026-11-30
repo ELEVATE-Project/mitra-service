@@ -509,44 +509,53 @@ LOGGING = {
 
 ASGI_APPLICATION_SHUTDOWN_TIMEOUT = 30
 
+# Cron schedules are in UTC (prod server clock is UTC). IST = UTC + 5:30.
+# Jobs start one at a time in a night window (00:00-04:00 IST) to avoid CPU spikes on prod.
+# Programmes that are paused are removed from the server crontab by hand, not commented out here.
 CRONJOBS = [
-    # ('30 2 * * *', 'chatbot.cron_tasks.chaupal.chaupal_cront_tasks.handle_story_cleanup_cron',
-    #  '>> /tmp/handle_story_cleanup_cron.log 2>&1'),
-    ('30 3 * * *', 'chatbot.cron_tasks.chaupal.chaupal_cront_tasks.handle_village_ingestion_cron',
-     '>> /tmp/handle_village_ingestion_cron.log 2>&1'),
-    ('0 22 * * *', 'chatbot.cron_tasks.translation_cron.handle_non_english_fix_cron',
-     '>> /tmp/handle_non_english_fix_cron.log 2>&1'),
-     ('0 12 * * *', 'chatbot.cron_tasks.delhi_shiksha_samvad.story_creation.create_story',
-    '>> /tmp/delhi_shiksha_samvad_story_creation.log 2>&1'),
-    ('0 12 * * *', 'chatbot.cron_tasks.shiksha_samvad.story_creation.create_story',
-    '>> /tmp/shiksha_samvad_story_creation.log 2>&1'),
-    ('0 1 * * *', 'chatbot.cron_tasks.telangana_ptm_pilot.school_classification.main',
-    '>> /tmp/telangana_ptm_pilot_school_classification.log 2>&1'),
-    ('15 1 * * *', 'chatbot.cron_tasks.telangana_ptm_pilot.metrics_extraction.extract_metrics',
-    '>> /tmp/telangana_ptm_pilot_metrics_extraction.log 2>&1'),
-    ('0 12 * * *', 'chatbot.cron_tasks.community_FGD.story_creation.create_story',
-    '>> /tmp/community_FGD_story_creation.log 2>&1'),
-    ('10 12 * * *', 'chatbot.cron_tasks.odisha_youth.story_creation.create_story',
-    '>> /tmp/odisha_youth_story_creation.log 2>&1'),
-    ('20 12 * * *', 'chatbot.cron_tasks.pppi_set_1.story_creation.create_story',
-    '>> /tmp/pppi_set_1_story_creation.log 2>&1'),
+    # ---- Story creation: one job every 15 min from 00:00 IST ----
+    ('30 18 * * *', 'chatbot.cron_tasks.delhi_shiksha_samvad.story_creation.create_story',
+     '>> /tmp/delhi_shiksha_samvad_story_creation.log 2>&1'),                  # 00:00 IST
+    ('45 18 * * *', 'chatbot.cron_tasks.shiksha_samvad.story_creation.create_story',
+     '>> /tmp/shiksha_samvad_story_creation.log 2>&1'),                        # 00:15 IST
+    ('0 19 * * *', 'chatbot.cron_tasks.community_FGD.story_creation.create_story',
+     '>> /tmp/community_FGD_story_creation.log 2>&1'),                         # 00:30 IST
+    ('15 19 * * *', 'chatbot.cron_tasks.pppi_set_2.story_creation.create_story',
+     '>> /tmp/pppi_set_2_story_creation.log 2>&1'),                            # 00:45 IST
+    ('30 19 * * *', 'chatbot.cron_tasks.stakeholder_fgd.story_creation.create_story',
+     '>> /tmp/stakeholder_fgd_story_creation.log 2>&1'),                       # 01:00 IST
+    ('45 19 * * *', 'chatbot.cron_tasks.student_fgd.story_creation.create_story',
+     '>> /tmp/student_fgd_story_creation.log 2>&1'),                           # 01:15 IST
+    ('0 20 * * *', 'chatbot.cron_tasks.xylem.story_creation.create_story',
+     '>> /tmp/xylem_story_creation.log 2>&1'),                                 # 01:30 IST
+    ('15 20 * * *', 'chatbot.cron_tasks.bihar_teacher_tool.story_creation.create_story',
+     '>> /tmp/bihar_teacher_tool_story_creation.log 2>&1'),                    # 01:45 IST
+    ('30 20 * * *', 'chatbot.cron_tasks.odisha_youth.story_creation.create_story',
+     '>> /tmp/odisha_youth_story_creation.log 2>&1'),                          # 02:00 IST
+    ('45 20 * * *', 'chatbot.cron_tasks.pppi_set_1.story_creation.create_story',
+     '>> /tmp/pppi_set_1_story_creation.log 2>&1'),                            # 02:15 IST
 
-    ('0 12 * * *', 'chatbot.cron_tasks.pppi_set_2.story_creation.create_story',
-    '>> /tmp/pppi_set_2_story_creation.log 2>&1'),
-    ('30 1 * * *', 'chatbot.cron_tasks.stakeholder_fgd.district_classification.classify_districts',
-    '>> /tmp/stakeholder_fgd_district_classification.log 2>&1'),
-    ('40 1 * * *', 'chatbot.cron_tasks.student_fgd.district_classification.classify_districts',
-    '>> /tmp/student_fgd_district_classification.log 2>&1'),
-    ('0 12 * * *', 'chatbot.cron_tasks.stakeholder_fgd.story_creation.create_story',
-    '>> /tmp/stakeholder_fgd_story_creation.log 2>&1'),
-    ('0 12 * * *', 'chatbot.cron_tasks.student_fgd.story_creation.create_story',
-    '>> /tmp/student_fgd_story_creation.log 2>&1'),
-    ('0 12 * * *', 'chatbot.cron_tasks.xylem.story_creation.create_story',
-    '>> /tmp/xylem_story_creation.log 2>&1'),
-    ('30 */12 * * *', 'chatbot.cron_tasks.guest_discussion.state_categorisation.run_cron',
-    '>> /tmp/guest_discussion_state_categorisation.log 2>&1'),
-    ('0 4 * * *', 'chatbot.cron_tasks.listening_activity.district_categorisation.run_cron',
-    '>> /tmp/listening_activity_district_categorisation.log 2>&1'),
-    ('0 12 * * *', 'chatbot.cron_tasks.bihar_teacher_tool.story_creation.create_story',
-    '>> /tmp/bihar_teacher_tool_story_creation.log 2>&1')
+    # ---- Maintenance ----
+    ('15 21 * * *', 'chatbot.cron_tasks.chaupal.chaupal_cront_tasks.handle_village_ingestion_cron',
+     '>> /tmp/handle_village_ingestion_cron.log 2>&1'),                        # 02:45 IST
+    ('30 21 * * *', 'chatbot.cron_tasks.translation_cron.handle_non_english_fix_cron',
+     '>> /tmp/handle_non_english_fix_cron.log 2>&1'),                          # 03:00 IST
+
+    # ---- Classification / categorisation: one job every 10 min from 03:15 IST ----
+    ('45 21 * * *', 'chatbot.cron_tasks.telangana_ptm_pilot.school_classification.main',
+     '>> /tmp/telangana_ptm_pilot_school_classification.log 2>&1'),            # 03:15 IST
+    ('55 21 * * *', 'chatbot.cron_tasks.telangana_ptm_pilot.metrics_extraction.extract_metrics',
+     '>> /tmp/telangana_ptm_pilot_metrics_extraction.log 2>&1'),               # 03:25 IST
+    ('5 22 * * *', 'chatbot.cron_tasks.stakeholder_fgd.district_classification.classify_districts',
+     '>> /tmp/stakeholder_fgd_district_classification.log 2>&1'),              # 03:35 IST
+    ('15 22 * * *', 'chatbot.cron_tasks.student_fgd.district_classification.classify_districts',
+     '>> /tmp/student_fgd_district_classification.log 2>&1'),                  # 03:45 IST
+    ('25 22 * * *', 'chatbot.cron_tasks.listening_activity.district_categorisation.run_cron',
+     '>> /tmp/listening_activity_district_categorisation.log 2>&1'),           # 03:55 IST
+    ('30 22 * * *', 'chatbot.cron_tasks.guest_discussion.state_categorisation.run_cron',
+     '>> /tmp/guest_discussion_state_categorisation.log 2>&1'),                # 04:00 IST, once a day
+
+    # Disabled before this change; slot 04:05 IST if it is switched back on.
+    # ('35 22 * * *', 'chatbot.cron_tasks.chaupal.chaupal_cront_tasks.handle_story_cleanup_cron',
+    #  '>> /tmp/handle_story_cleanup_cron.log 2>&1'),
 ]
