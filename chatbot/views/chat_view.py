@@ -104,7 +104,7 @@ def create_chatsession(request):
     bot_route = body.get("bot_route")
     language = body.get("language", "en")
 
-    c, created = (
+    chat_session, created = (
         ChatSession.objects.select_related("company_bot")
         .only(
             "id",
@@ -127,32 +127,32 @@ def create_chatsession(request):
     )
 
     # A session bound to another Elevate user cannot be reused by this request.
-    if session_owned_by_other_user(c, details):
+    if session_owned_by_other_user(chat_session, details):
         return Response({"error": "This session belongs to another user."}, status=409)
 
     # Binds user_id and user_profile, and the profile for sessions created without one.
-    attach_user_to_session(c, details)
-    bind_profile_to_session(c, profile)
+    attach_user_to_session(chat_session, details)
+    bind_profile_to_session(chat_session, profile)
 
     first_bot_question = None
     translated_bot_question = None
-    current_step = c.current_step
+    current_step = chat_session.current_step
     first_operation_type = None
 
-    company_bot = c.company_bot
+    company_bot = chat_session.company_bot
     if not company_bot and bot_route:
         company_bot = CompanyBot.objects.filter(route=bot_route).first()
-        if company_bot and not c.company_bot:
-            c.company_bot = company_bot
-            c.save(update_fields=["company_bot"])
+        if company_bot and not chat_session.company_bot:
+            chat_session.company_bot = company_bot
+            chat_session.save(update_fields=["company_bot"])
 
     first_bot_audio_s3_url = None
     first_validations = None
 
     if company_bot:
-        if c.current_step is not None:
+        if chat_session.current_step is not None:
             first_state = CompanyStateMachine.objects.filter(
-                company_bot=company_bot, step=c.current_step
+                company_bot=company_bot, step=chat_session.current_step
             ).first()
         else:
             first_state = CompanyStateMachine.objects.filter(
@@ -161,9 +161,9 @@ def create_chatsession(request):
 
         if first_state:
             current_step = first_state.step
-            if c.current_step != current_step:
-                c.current_step = current_step
-                c.save(update_fields=["current_step"])
+            if chat_session.current_step != current_step:
+                chat_session.current_step = current_step
+                chat_session.save(update_fields=["current_step"])
 
             first_bot_question = first_state.bot_question
             first_operation_type = first_state.operation_type
@@ -201,9 +201,9 @@ def create_chatsession(request):
             if created
             else "Chatsession already exists!",
             "chatsession": {
-                "session": c.session,
-                "session_status": c.session_status,
-                "profile_id": c.profile_id,
+                "session": chat_session.session,
+                "session_status": chat_session.session_status,
+                "profile_id": chat_session.profile_id,
             },
             # Backward-compatible keys
             "first_bot_question": first_bot_question,
