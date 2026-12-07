@@ -53,7 +53,7 @@ def format_message_as_per_openai_format(chats, intro=None):
 
 
 def format_message_as_per_bedrock_format(chats, intro=None, other_info=None):
-    ai_user = Profile.objects.values("id").get(id=1)
+    ai_user = get_ai_profile()
     if intro:
         if other_info:
             user_name = other_info.get('first_name', None)
@@ -93,7 +93,7 @@ def format_message_as_per_bedrock_format(chats, intro=None, other_info=None):
             chat_message = chat.get("message")
             chat_translated_message = chat.get("translated_message")
 
-        if chat_receiver == ai_user.get("id"):
+        if chat_receiver == ai_user.id:
             user_message = chat_message
             if chat_translated_message is not None and chat_translated_message != '':
                 user_message = chat_translated_message
@@ -102,10 +102,13 @@ def format_message_as_per_bedrock_format(chats, intro=None, other_info=None):
                 'content': [{'text': user_message}]
             })
         else:
-            messages.append({
-                'role': 'assistant',
-                "content": [{'text': chat_message}]
-            })
+            if len(messages) > 0 and messages[-1].get("role") == "assistant":
+                messages[-1]["content"] = [{'text': chat_message}]
+            else:
+                messages.append({
+                    'role': 'assistant',
+                    "content": [{'text': chat_message}]
+                })
 
     if not messages or messages[0].get('role') != 'user':
         messages.insert(0, {
@@ -169,3 +172,127 @@ def get_ai_profile():
     cache.set(CacheKeyEnum.AI_PROFILE, profile, timeout=1000)
     return profile
     # return Profile.objects.get(id=1)
+
+
+def _get_field(state_data, field):
+    """Read a field from either a model instance or a .values() dict."""
+    if isinstance(state_data, dict):
+        return state_data.get(field)
+    return getattr(state_data, field, None)
+
+
+def build_validation_response(state_data, language="en"):
+    """
+    Build the validations dict for the FE API response.
+
+    Accepts either a CompanyStateMachine model instance or a .values() dict
+    with the relevant fields. All translations (choices, errors) are read
+    from the sm.translations JSON field. English source text comes from
+    validation_config and error_message model fields.
+
+    Returns dict matching FE validations spec, or None if no validation configured.
+    """
+    from chatbot.models.enums import ValidateMethodChoices
+
+    validate_method = _get_field(state_data, "validate_method")
+    if not validate_method or validate_method == ValidateMethodChoices.NONE:
+        return None
+
+    translations = _get_field(state_data, "translations") or {}
+    lang_translations = translations.get(language, {})
+    en_translations = translations.get("en", {})
+
+    # ── Error messages ──
+    error_message_list = _get_field(state_data, "error_message") or []
+    translated_errors = lang_translations.get("errors", {})
+    en_errors = en_translations.get("errors", {})
+
+    error_messages = []
+    for entry in error_message_list:
+        key = entry.get("key")
+        if not key:
+            continue
+        en_text = (entry.get("labels", {}).get("en") or {}).get("text", "")
+
+        if language != "en" and key in translated_errors:
+            text = translated_errors[key].get("text", en_text)
+            audio = translated_errors[key].get("audio_s3")
+        else:
+            text = en_text
+            audio = en_errors.get(key, {}).get("audio_s3")
+
+        error_messages.append({"key": key, "text": text, "audio_s3_url": audio})
+
+    # Add default entry if not explicitly present
+    if error_messages and not any(e["key"] == "default" for e in error_messages):
+        first = error_messages[0]
+        error_messages.append({
+            "key": "default",
+            "text": first["text"],
+            "audio_s3_url": first["audio_s3_url"],
+        })
+
+    # ── Choices ──
+    validation_config = _get_field(state_data, "validation_config") or {}
+    translated_choices = lang_translations.get("choices", {})
+    en_choices = en_translations.get("choices", {})
+
+    choices = []
+    for choice in validation_config.get("choices", []):
+        key = choice.get("key")
+        label = choice.get("label")
+        if not key:
+            continue
+
+        if language != "en" and key in translated_choices:
+            display_label = translated_choices[key].get("text") or label
+            audio = translated_choices[key].get("audio_s3")
+        else:
+            display_label = label
+            audio = en_choices.get(key, {}).get("audio_s3")
+
+        choices.append({
+            "key": key,
+            "text": display_label,
+            "audio_s3_url": audio,
+        })
+
+    config = {}
+    if choices:
+        config["choices"] = choices
+    min_choices = _get_field(state_data, "min_choices")
+    max_choices = _get_field(state_data, "max_choices")
+    if min_choices is not None:
+        config["min_choices"] = min_choices
+    if max_choices is not None:
+        config["max_choices"] = max_choices
+
+    return {
+        "method": validate_method,
+        "type": _get_field(state_data, "validation_type"),
+        "render_as": _get_field(state_data, "render_as"),
+        "error_message": error_messages,
+        "config": config,
+    }
+
+
+def build_state_machine_steps_response(bot, language="en"):
+    """
+    Return ordered list of state machine step dictionaries with validations
+    for the given bot and language.
+    """
+    from chatbot.models.company_models import CompanyStateMachine
+
+    steps = CompanyStateMachine.objects.filter(company_bot=bot).order_by('step')
+    return [
+        {
+            "step": step.step,
+            "operation_type": step.operation_type,
+            "bot_question": step.bot_question,
+            "validate_method": step.validate_method,
+            "validation_type": step.validation_type,
+            "render_as": step.render_as,
+            "validations": build_validation_response(step, language=language),
+        }
+        for step in steps
+    ]

@@ -11,7 +11,7 @@ from chatbot.models import ChatSession, ChatStatus, Company, CompanyChat, Profil
 from chatbot.models.company_models import CompanyBot, CompanyStateMachine
 from chatbot.models.enums import OperationTypeChoices, TextConversionType
 from chatbot.utils.audio_provider_utils import text_translate_provider
-from chatbot.utils.chat_utils import get_ai_profile
+from chatbot.utils.chat_utils import get_ai_profile, build_validation_response
 from chatbot.utils.langfuse_client import get_langfuse_client
 from chatbot.utils.ptm_utils.chat_utils import save_question_answer_utils
 from chatbot.utils.transliterate_utils import transliterate_text
@@ -163,20 +163,31 @@ def create_chatsession(request):
             c.save(update_fields=["company_bot"])
 
     first_bot_audio_s3_url = None
+    first_validations = None
 
     if company_bot:
-        step = c.current_step if c.current_step is not None else 0
-        first_state = CompanyStateMachine.objects.filter(
-            company_bot=company_bot, step=step
-        ).first()
+        if c.current_step is not None:
+            first_state = CompanyStateMachine.objects.filter(
+                company_bot=company_bot, step=c.current_step
+            ).first()
+        else:
+            first_state = CompanyStateMachine.objects.filter(
+                company_bot=company_bot
+            ).order_by("step").first()
 
         if first_state:
+            current_step = first_state.step
+            if c.current_step != current_step:
+                c.current_step = current_step
+                c.save(update_fields=["current_step"])
+
             first_bot_question = first_state.bot_question
             first_operation_type = first_state.operation_type
+            # Always check for cached audio (including English)
+            cached = (first_state.translations or {}).get(language, {})
+            first_bot_audio_s3_url = cached.get("audio_s3")
             if language and language != "en" and first_bot_question:
-                cached = (first_state.translations or {}).get(language, {})
                 translated_bot_question = cached.get("text")
-                first_bot_audio_s3_url = cached.get("audio_s3")
                 if not translated_bot_question:
                     try:
                         translation_result = text_translate_provider(
@@ -193,6 +204,8 @@ def create_chatsession(request):
                     except Exception as e:
                         logger.info(f"Translation failed for first_bot_question: {e}")
 
+            first_validations = build_validation_response(first_state, language=language)
+
     logger.info(
         f"create_chatsession: session={session}, created={created}, first_bot_question={bool(first_bot_question)}"
     )
@@ -208,11 +221,19 @@ def create_chatsession(request):
                 "session_status": c.session_status,
                 "profile_id": profile.id,
             },
+            # Backward-compatible keys
             "first_bot_question": first_bot_question,
             "translated_bot_question": translated_bot_question,
             "first_bot_audio_s3_url": first_bot_audio_s3_url,
             "current_step": current_step,
             "operation_type": first_operation_type,
+            # Uniform keys matching non_llm_chat_view response shape
+            "bot_message": first_bot_question,
+            "translated_bot_message": translated_bot_question,
+            "audio_s3_url": first_bot_audio_s3_url,
+            "step": current_step,
+            "is_new_session": created,
+            "validations": first_validations,
         },
         status=200,
     )
@@ -314,9 +335,17 @@ def non_llm_chat_view(request):
             if not resolved_company_bot:
                 return Response({"error": "Invalid company_bot."}, status=400)
 
+        initial_step = 1
+        if resolved_company_bot:
+            first_state = CompanyStateMachine.objects.filter(
+                company_bot=resolved_company_bot
+            ).order_by("step").first()
+            if first_state:
+                initial_step = first_state.step
+
         chat_session = ChatSession(
             profile_id=profile_id,
-            current_step=1,
+            current_step=initial_step,
             language=language,
             company_bot=resolved_company_bot,
             session_status=ChatStatus.IN_PROGRESS,
@@ -334,19 +363,25 @@ def non_llm_chat_view(request):
     if not company_bot_id:
         return Response({"error": "No bot configured for this session."}, status=400)
 
-    current_step = (
-        chat_session.current_step if chat_session.current_step is not None else 0
+    if chat_session.current_step is None or not CompanyStateMachine.objects.filter(
+        company_bot_id=company_bot_id, step=chat_session.current_step
+    ).exists():
+        first_sm = CompanyStateMachine.objects.filter(company_bot_id=company_bot_id).order_by('step').first()
+        current_step = first_sm.step if first_sm else 1
+    else:
+        current_step = chat_session.current_step
+
+    subsequent_states = list(
+        CompanyStateMachine.objects.filter(
+            company_bot_id=company_bot_id, step__gte=current_step
+        ).order_by('step')[:3].values(
+            "step", "name", "operation_type", "bot_question", "translations", "text_conversion_type",
+            "validate_method", "validation_type", "render_as", "error_message",
+            "validation_config", "min_choices", "max_choices",
+        )
     )
 
-    next_step = current_step + 1
-    next_to_next_step = current_step + 2
-    state_machines = CompanyStateMachine.objects.filter(
-        company_bot_id=company_bot_id, step__in=(current_step, next_step, next_to_next_step)
-    ).values("step", "name", "operation_type", "bot_question", "translations", "text_conversion_type")
-
-    states = {}
-    for state in state_machines:
-        states[state["step"]] = state
+    states = {state["step"]: state for state in subsequent_states}
 
     state_machine = states.get(current_step)
     if not state_machine:
@@ -356,6 +391,24 @@ def non_llm_chat_view(request):
 
     if state_machine["operation_type"] != OperationTypeChoices.NON_LLM:
         return Response({"error": "Current step is not a NON_LLM step."}, status=400)
+
+    # Determine next_state and next_to_next_state by sequence order
+    next_state = None
+    next_to_next_state = None
+    for index, state in enumerate(subsequent_states):
+        if state["step"] == current_step:
+            if index + 1 < len(subsequent_states):
+                next_state = subsequent_states[index + 1]
+            if index + 2 < len(subsequent_states):
+                next_to_next_state = subsequent_states[index + 2]
+            break
+
+    if not next_state:
+        return Response({
+            "error": "Chat session is already marked as completed"
+        }, status=400)
+
+    next_step = next_state["step"]
 
     sender_id: int | None = None
     if profile_id:
@@ -375,13 +428,6 @@ def non_llm_chat_view(request):
         return Response({"error": "AI profile not found."}, status=400)
 
     chat_session.current_step = next_step
-    next_state = states.get(next_step)
-    next_to_next_state = states.get(next_to_next_step)
-
-    if not next_state:
-        return Response({
-            "error": "Chat session is already marked as completed"
-        }, status=400)
 
     translated_user_message = None
     if language and language != "en" and message:
@@ -477,6 +523,8 @@ def non_llm_chat_view(request):
         f"non_llm_chat_view: session={session} advancing to step={next_step} operation_type={next_state['operation_type']}"
     )
 
+    validations = build_validation_response(next_state, language=language)
+
     return Response(
         {
             "is_complete": False if next_to_next_state is not None else True,
@@ -486,6 +534,7 @@ def non_llm_chat_view(request):
             "audio_s3_url": audio_s3_url,
             "operation_type": next_state["operation_type"],
             "is_new_session": is_new_session,
+            "validations": validations,
         },
         status=200,
     )

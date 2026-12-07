@@ -1,6 +1,7 @@
 import logging
 
 from django.contrib import admin
+from django.db import models
 from django.db.models import Q
 from pydantic import ValidationError
 from simple_history.admin import SimpleHistoryAdmin
@@ -16,13 +17,39 @@ from chatbot.resources.company_resource import ChatSessionResource
 from django.shortcuts import redirect
 from django.contrib import messages
 from django.urls import path
-from django.http import HttpResponseRedirect, HttpResponseNotAllowed
+from django.http import HttpResponseRedirect
 from django.urls import reverse
 from django.forms import ModelForm, MultipleChoiceField, CheckboxSelectMultiple
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.forms.models import BaseInlineFormSet
 from inline_actions.admin import InlineActionsMixin, InlineActionsModelAdminMixin
 from ..utils.admin_config.export_mixin import ExportAllFieldsMixin
+from chatbot.admin.forms import CompanyStateMachineForm
+from chatbot.widgets.json_widget import PrettyJSONWidget
 
 logger = logging.getLogger(__name__)
+
+
+class CompanyStateMachineInlineFormSet(BaseInlineFormSet):
+    """Rejects duplicate step values per bot in the state machine inline formset."""
+
+    def clean(self):
+        seen_steps = set()
+        for form in self.forms:
+            if not hasattr(form, "cleaned_data"):
+                continue
+            cleaned = form.cleaned_data
+            if cleaned.get("DELETE"):
+                continue
+            step = cleaned.get("step")
+            if step is None:
+                continue
+            if step in seen_steps:
+                raise DjangoValidationError(
+                    f"Duplicate step {step}. Each step must be unique for a bot."
+                )
+            seen_steps.add(step)
+        super().clean()
 
 
 class CompanyBotProgramMappingInline(admin.TabularInline):
@@ -37,28 +64,75 @@ class CompanyBotProgramMappingInline(admin.TabularInline):
     fields = ('state', 'program', 'leader_category', 'is_active')
 
 
-class CompanyStateMachineAdmin(InlineActionsMixin, admin.TabularInline):
+class CompanyStateMachineAdmin(InlineActionsMixin, admin.StackedInline):
     model = CompanyStateMachine
+    form = CompanyStateMachineForm
+    formset = CompanyStateMachineInlineFormSet
     fk_name = 'company_bot'
-    extra = 1
+    extra = 0
     raw_id_fields = ['preprocess_bot', 'postprocess_bot']
-    fields = (
-        'name', 'step', 'use_stage_chats', 'text_conversion_type',
-        'bot_question', 'completion_criteria', 'context', 'tool_context',
-        'operation_type', 'skip_if_authenticated',
-        'preprocess_type', 'preprocess_prompt', 'preprocess_bot', 'preprocess_output_mode', 'postprocess_bot',
-        'postprocess_type', 'postprocess_prompt', 'postprocess_output_mode',
-        'skip_to_step', 'translations'
-    )
-    exclude = ('type',)  # ✅ hide type
+    exclude = ('type', 'validation_config', 'error_message')
     inline_actions = ['generate_translation', 'generate_audio', 'revoke_audio']
+    fieldsets = (
+        ('Basic Info', {
+            'fields': (
+                'name', 'step', 'operation_type',
+                'use_stage_chats', 'skip_if_authenticated', 'text_conversion_type',
+            ),
+        }),
+        ('Question & Context', {
+            'fields': ('bot_question', 'completion_criteria', 'context', 'tool_context'),
+        }),
+        ('Preprocessing', {
+            'classes': ('collapse',),
+            'fields': (
+                'preprocess_type', 'preprocess_output_mode',
+                'preprocess_prompt', 'preprocess_bot',
+            ),
+        }),
+        ('Postprocessing', {
+            'classes': ('collapse',),
+            'fields': (
+                'postprocess_type', 'postprocess_output_mode',
+                'postprocess_prompt', 'skip_to_step',
+            ),
+        }),
+        ('Validation', {
+            'classes': ('collapse',),
+            'fields': (
+                'validate_method', 'validation_type', 'render_as',
+                'errors_field',
+                'min_choices', 'max_choices',
+                'choices_field',
+            ),
+        }),
+        ('Translations', {
+            'classes': ('collapse',),
+            'fields': ('translations',),
+        }),
+        (None, {
+            'fields': ('render_inline_actions',),
+        }),
+    )
+    formfield_overrides = {
+        models.JSONField: {'widget': PrettyJSONWidget},
+    }
 
     class Media:
-        js = ('chatbot/admin/js/confirm_revoke_audio.js',)
+        js = (
+            'chatbot/admin/js/confirm_revoke_audio.js',
+            'chatbot/admin/js/validation_fields.js',
+        )
+
+    def get_fieldsets(self, request, obj=None):
+        self._request = request
+        return super().get_fieldsets(request, obj)
 
     def get_queryset(self, request):
         qs = super().get_queryset(request)
         return qs.order_by('step')
+
+    # --- Question translation/audio actions ---
 
     def generate_translation(self, request, obj, parent_obj=None):
         """Inline action: async-triggers translation gen for this row only."""
@@ -66,7 +140,7 @@ class CompanyStateMachineAdmin(InlineActionsMixin, admin.TabularInline):
 
         generate_state_machine_translations.delay(parent_obj.id, state_machine_id=obj.pk)
         messages.success(
-            request, f"Translation generation started for step '{obj.name}'. Please refresh your page after 15-20 seconds to see the updated JSON in the translations section."
+            request, f"Translation generation started for step '{obj.name}'. Refresh after 15-20 seconds."
         )
 
     generate_translation.short_description = "Generate Translations"
@@ -77,13 +151,13 @@ class CompanyStateMachineAdmin(InlineActionsMixin, admin.TabularInline):
 
         generate_state_machine_audio.delay(parent_obj.id, state_machine_id=obj.pk)
         messages.success(
-            request, f"Audio generation started for step '{obj.name}'. Please refresh your page after 15-20 seconds to see the updated JSON in the translations section."
+            request, f"Audio generation started for step '{obj.name}'. Refresh after 15-20 seconds."
         )
 
     generate_audio.short_description = "Generate Audio"
 
     def revoke_audio(self, request, obj, parent_obj=None):
-        """Inline action: deletes all cached audio_s3 files for this row from S3, strips them from translations."""
+        """Inline action: deletes all cached audio_s3 files for this row from S3."""
         from chatbot.celery_tasks.non_llm_tasks import revoke_state_machine_audio
 
         removed_langs, failed_langs = revoke_state_machine_audio(obj.pk)
@@ -111,6 +185,9 @@ class CompanyStateMachineAdmin(InlineActionsMixin, admin.TabularInline):
 class VoiceProviderAdmin(admin.TabularInline):
     model = Voice
     extra = 1
+    formfield_overrides = {
+        models.JSONField: {'widget': PrettyJSONWidget},
+    }
 
     def get_queryset(self, request):
         qs = super().get_queryset(request)
@@ -161,6 +238,9 @@ class CompanyBotAdmin(InlineActionsModelAdminMixin, BatchUploadMixin, SimpleHist
     inlines = [VoiceProviderAdmin, CompanyBotProgramMappingInline]
     actions = ['duplicate_bot', 'export_selected_bots']
     inline_actions = None  # only the CompanyStateMachine inline uses inline-actions, not this changelist
+    formfield_overrides = {
+        models.JSONField: {'widget': PrettyJSONWidget},
+    }
 
     enable_batch_upload = True
     batch_load_foreign_keys = True
@@ -405,12 +485,9 @@ class CompanyBotAdmin(InlineActionsModelAdminMixin, BatchUploadMixin, SimpleHist
 
 @admin.register(CompanyChat)
 class CompanyChatAdmin(ExportAllFieldsMixin, admin.ModelAdmin):
-    list_display = ('session', 'sender', 'receiver', 'message', 'translated_message', 'created_at', 'stage')
+    list_display = ('session', 'sender_id', 'receiver_id', 'message', 'translated_message', 'created_at', 'stage')
     list_filter = (
         CustomAdvanceDateFilter,
-        ProfileCompanyChatFilter,
-        ProfileEmailFilter,
-        'session',
         CompanyChatCompanyFilter,
         'stage'
     )
@@ -422,6 +499,9 @@ class CompanyChatAdmin(ExportAllFieldsMixin, admin.ModelAdmin):
 
     export_filename = "company_chats.xlsx"
     resource_class = CompanyChatResource
+    formfield_overrides = {
+        models.JSONField: {'widget': PrettyJSONWidget},
+    }
 
     def get_queryset(self, request):
         qs = super().get_queryset(request)
@@ -483,6 +563,9 @@ class ChatSessionAdmin(ExportAllFieldsMixin, admin.ModelAdmin):
     readonly_fields = ('created_at',)
     date_hierarchy = 'created_at'
     ordering = ('-created_at',)
+    formfield_overrides = {
+        models.JSONField: {'widget': PrettyJSONWidget},
+    }
 
     resource_class = ChatSessionResource
 

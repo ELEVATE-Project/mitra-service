@@ -1,10 +1,12 @@
 import os
 from copy import deepcopy
+from typing import Dict, List, Optional
 
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
 from django.core.validators import MinValueValidator, MaxValueValidator
+from pydantic import BaseModel, ConfigDict, ValidationError as PydanticValidationError
 from simple_history.models import HistoricalRecords
 
 from chatbot.constants import api_responses
@@ -14,10 +16,25 @@ from chatbot.models.enums import (
     FeedbackChoices, CompanyBotTypeChoices, CompanyBotDynamicContextType, CompanyChatSourceChoices,
     VoiceProvider, VoiceType, LLMProvider, EntityTypeChoices, TextConversionType,
     PreProcessType, PreProcessOutputMode, PostProcessType, PostProcessOutputMode,
-    UserTypeChoices, OperationTypeChoices, BotStrategyChoices
+    UserTypeChoices, OperationTypeChoices, BotStrategyChoices,
+    ValidateMethodChoices, ValidationTypeChoices, RenderAsChoices,
 )
 
 S3_BASE_URL = os.getenv('S3_BASE_URL')
+
+
+class CompanyBotOtherParams(BaseModel):
+    """
+    LLM/model-config subset of CompanyBot.other_params. Unknown keys (e.g. knowledge-service
+    extraction config, detail_filter_score) are ignored - this only validates the LLM-related
+    keys. Checked via CompanyBot.clean(), so it runs admin-side only, not on API/script saves.
+    """
+    model_config = ConfigDict(extra="ignore", protected_namespaces=())
+
+    custom_model: Optional[str] = None
+    outputConfig: Optional[dict] = None
+    configs_to_exclude: List[str] = []
+    model_pricing: Optional[Dict[str, dict]] = None
 
 
 class Company(models.Model):
@@ -169,6 +186,15 @@ class CompanyBot(models.Model):
     )
 
     history = HistoricalRecords()
+
+    def clean(self):
+        super().clean()
+
+        if self.other_params:
+            try:
+                CompanyBotOtherParams.model_validate(self.other_params)
+            except PydanticValidationError as exc:
+                raise ValidationError({'other_params': str(exc)})
 
     def __str__(self):
         return self.name
@@ -389,6 +415,50 @@ class CompanyStateMachine(models.Model):
         help_text="If True, this state will be skipped for authenticated users."
     )
 
+    validate_method = models.CharField(
+        max_length=10,
+        choices=ValidateMethodChoices.choices,
+        default=ValidateMethodChoices.NONE,
+        help_text="Who validates the user's answer: Frontend, Backend, Both, or None."
+    )
+    validation_type = models.CharField(
+        max_length=20,
+        choices=ValidationTypeChoices.choices,
+        null=True, blank=True,
+        help_text="Type of validation to apply (e.g. Multiple Choice, Text, Number, Date)."
+    )
+    render_as = models.CharField(
+        max_length=20,
+        choices=RenderAsChoices.choices,
+        null=True, blank=True,
+        help_text="How the frontend should render this question (e.g. Buttons, Dropdown)."
+    )
+
+    min_choices = models.IntegerField(
+        null=True, blank=True,
+        validators=[MinValueValidator(0)],
+        help_text="Minimum number of choices the user must select."
+    )
+    max_choices = models.IntegerField(
+        null=True, blank=True,
+        validators=[MinValueValidator(0)],
+        help_text="Maximum number of choices the user can select."
+    )
+    error_message = models.JSONField(
+        null=True, blank=True,
+        help_text=(
+            'Multilingual error messages per validation key. '
+            'e.g. [{"key": "required", "labels": {"en": {"text": "...", "audio_url": null}}}]'
+        )
+    )
+    validation_config = models.JSONField(
+        null=True, blank=True,
+        help_text=(
+            'Choices list for MULTIPLE_CHOICE validation. '
+            'e.g. {"choices": [{"key": "monthly", "label": "Monthly", "translations": {...}}]}'
+        )
+    )
+
     translations = models.JSONField(
         null=True, blank=True,
         help_text=(
@@ -451,12 +521,19 @@ class CompanyStateMachine(models.Model):
             self.postprocess_bot = None
             self.postprocess_output_mode = PostProcessOutputMode.NONE
 
+        # --- Validation: min/max choices ---
+        if self.min_choices is not None and self.max_choices is not None:
+            if self.max_choices < self.min_choices:
+                raise ValidationError({
+                    'max_choices': "Max choices must be greater than or equal to min choices."
+                })
+
     def save(self, *args, **kwargs):
         langs_to_regenerate = []
         if self.pk:
             old = CompanyStateMachine.objects.filter(pk=self.pk).values('bot_question', 'translations').first()
-            self.full_clean()
-            if self.operation_type == OperationTypeChoices.LLM or self.step == 1:
+            self.full_clean(validate_constraints=False)
+            if self.operation_type == OperationTypeChoices.LLM:
                 super().save(*args, **kwargs)
                 return
 
@@ -465,7 +542,7 @@ class CompanyStateMachine(models.Model):
                     langs_to_regenerate = list(old['translations'].keys())
                 self.translations = None
 
-        self.full_clean()
+        self.full_clean(validate_constraints=False)
         super().save(*args, **kwargs)
 
         if langs_to_regenerate:
@@ -478,6 +555,15 @@ class CompanyStateMachine(models.Model):
 
     def __str__(self):
         return f"{self.company_bot.name} - {self.name}"
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['company_bot', 'step'],
+                name='unique_company_bot_step',
+                deferrable=models.Deferrable.DEFERRED,
+            ),
+        ]
 
 
 class ImageConfiguration(models.Model):
@@ -699,6 +785,60 @@ class PDFTemplates(models.Model):
         verbose_name_plural = "PDF Templates"
         indexes = [
             models.Index(fields=['template_name']),
+            models.Index(fields=['user_type']),
+        ]
+
+
+class MEDIATemplates(models.Model):
+    """
+    Model for storing MEDIA templates used in flows.
+    Contains template configurations for generating MEDIA with dynamic content.
+    """
+    template = models.TextField(
+        help_text="Template content for MEDIA generation (e.g., HTML, EJS template)."
+    )
+    template_name = models.CharField(
+        max_length=255,
+        unique=True,
+        help_text="Unique name identifier for this template."
+    )
+    user_type = models.CharField(
+        max_length=20,
+        choices=UserTypeChoices.choices,
+        default=UserTypeChoices.ALL,
+        help_text="User types that can use this template (guest, auth, or all)."
+    )
+    constants_json = models.JSONField(
+        null=True,
+        blank=True,
+        help_text="JSON object containing constants/variables used in the template."
+    )
+    flow = models.ForeignKey(
+        Flow,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='media_templates',
+        help_text="Flow associated with this template."
+    )
+    tag = models.CharField(
+        max_length=255,
+        null=True,
+        blank=True,
+        help_text="Report classification tag (e.g., mi-story, discussion-report)."
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    history = HistoricalRecords()
+
+    def __str__(self):
+        return f"{self.template_name} ({self.user_type})"
+
+    class Meta:
+        verbose_name = "MEDIA Template"
+        verbose_name_plural = "MEDIA Templates"
+        indexes = [
             models.Index(fields=['user_type']),
         ]
 
