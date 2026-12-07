@@ -1,10 +1,12 @@
 import os
 from copy import deepcopy
+from typing import Dict, List, Optional
 
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
 from django.core.validators import MinValueValidator, MaxValueValidator
+from pydantic import BaseModel, ConfigDict, ValidationError as PydanticValidationError
 from simple_history.models import HistoricalRecords
 
 from chatbot.constants import api_responses
@@ -19,6 +21,20 @@ from chatbot.models.enums import (
 )
 
 S3_BASE_URL = os.getenv('S3_BASE_URL')
+
+
+class CompanyBotOtherParams(BaseModel):
+    """
+    LLM/model-config subset of CompanyBot.other_params. Unknown keys (e.g. knowledge-service
+    extraction config, detail_filter_score) are ignored - this only validates the LLM-related
+    keys. Checked via CompanyBot.clean(), so it runs admin-side only, not on API/script saves.
+    """
+    model_config = ConfigDict(extra="ignore", protected_namespaces=())
+
+    custom_model: Optional[str] = None
+    outputConfig: Optional[dict] = None
+    configs_to_exclude: List[str] = []
+    model_pricing: Optional[Dict[str, dict]] = None
 
 
 class Company(models.Model):
@@ -170,6 +186,15 @@ class CompanyBot(models.Model):
     )
 
     history = HistoricalRecords()
+
+    def clean(self):
+        super().clean()
+
+        if self.other_params:
+            try:
+                CompanyBotOtherParams.model_validate(self.other_params)
+            except PydanticValidationError as exc:
+                raise ValidationError({'other_params': str(exc)})
 
     def __str__(self):
         return self.name
@@ -390,6 +415,33 @@ class CompanyStateMachine(models.Model):
         help_text="If True, this state will be skipped for authenticated users."
     )
 
+    # Profile auto-fill (login feature): when the flow is about to move to a step that is linked to the
+    # user's profile, and the logged-in user's profile has a non-empty value for `profile_key`, the backend
+    # saves that value as the user's answer and moves on without asking the question. If anything is
+    # missing (guest user, no profile, key not present, empty value) the question is asked as usual.
+    # `profile_key` may list several comma-separated keys for a question that asks for several things at
+    # once (e.g. village,block,district,state); then every key must have a value, or the question is asked.
+    # db_default keeps a real DEFAULT on the column, so inserts from code that doesn't know this field
+    # (other branches, raw SQL, data-migration scripts) still succeed with False.
+    is_linked_to_profile = models.BooleanField(
+        default=False,
+        db_default=False,
+        verbose_name="Linked to user profile",
+        help_text="If True, this question is answered automatically from the logged-in user's profile "
+                  "(using Profile key) and is not shown to the user. Guests are always asked."
+    )
+    profile_key = models.CharField(
+        max_length=255,
+        null=True,
+        blank=True,
+        verbose_name="Profile key",
+        help_text="Key(s) in the user's profile that answer this question, e.g. district, or several keys "
+                  "separated by commas, e.g. village,block,district,state (spaces are ignored). With several "
+                  "keys the question is auto-filled only if the profile has a value for every one of them, as "
+                  "'Village: ..., Block: ..., ...'; otherwise it is asked. Required when 'Linked to user "
+                  "profile' is checked. Keys are used as-is; they are not matched against the question text."
+    )
+
     validate_method = models.CharField(
         max_length=10,
         choices=ValidateMethodChoices.choices,
@@ -503,6 +555,20 @@ class CompanyStateMachine(models.Model):
                     'max_choices': "Max choices must be greater than or equal to min choices."
                 })
 
+        # --- Validation: profile auto-fill ---
+        # Store the key list normalised ("village , block," -> "village,block"; "" -> None), so the runtime
+        # lookup in the user's profile doesn't miss because of stray spaces or commas typed in the admin.
+        # Imported here because chatbot.utils.profile_autofill imports this module.
+        from chatbot.utils.profile_autofill import parse_profile_keys
+        self.profile_key = ','.join(parse_profile_keys(self.profile_key)) or None
+        # A linked step without a key could never be auto-filled and would silently fall back to asking,
+        # which is almost certainly a configuration mistake, so reject it here. save() runs full_clean(),
+        # so this also guards admin edits, bot import and bot duplication.
+        if self.is_linked_to_profile and not self.profile_key:
+            raise ValidationError({
+                'profile_key': "Profile key is required when 'Linked to user profile' is checked."
+            })
+
     def save(self, *args, **kwargs):
         langs_to_regenerate = []
         if self.pk:
@@ -575,7 +641,11 @@ class ImageConfiguration(models.Model):
             models.Index(fields=['name']),
         ]
 
-
+class LoginConfig(models.TextChoices):
+    MANDATORY = "mandatory", "Mandatory"
+    NOT_REQUIRED = "not_required", "Not required"
+    OPTIONAL = "optional", "Optional"
+    
 class Flow(models.Model):
     """
     Flow model representing a conversation flow configuration.
@@ -656,6 +726,12 @@ class Flow(models.Model):
         choices=CreateStoryChoices.choices,
         default=CreateStoryChoices.ALL,
         help_text="Whether to post process the story or not"
+    )
+    login_config = models.CharField(
+        max_length=20,
+        choices=LoginConfig.choices,
+        default=LoginConfig.NOT_REQUIRED,
+        help_text="Login behaviour for MITRA: mandatory, not_required (guest flow), or optional.",
     )
     default_flow = models.ForeignKey(
         'self',

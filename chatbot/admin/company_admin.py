@@ -1,6 +1,7 @@
 import logging
 
 from django.contrib import admin
+from django.db import models
 from django.db.models import Q
 from pydantic import ValidationError
 from simple_history.admin import SimpleHistoryAdmin
@@ -16,7 +17,7 @@ from chatbot.resources.company_resource import ChatSessionResource
 from django.shortcuts import redirect
 from django.contrib import messages
 from django.urls import path
-from django.http import HttpResponseRedirect, HttpResponseNotAllowed
+from django.http import HttpResponseRedirect
 from django.urls import reverse
 from django.forms import ModelForm, MultipleChoiceField, CheckboxSelectMultiple
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -24,6 +25,7 @@ from django.forms.models import BaseInlineFormSet
 from inline_actions.admin import InlineActionsMixin, InlineActionsModelAdminMixin
 from ..utils.admin_config.export_mixin import ExportAllFieldsMixin
 from chatbot.admin.forms import CompanyStateMachineForm
+from chatbot.widgets.json_widget import PrettyJSONWidget
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +83,13 @@ class CompanyStateMachineAdmin(InlineActionsMixin, admin.StackedInline):
         ('Question & Context', {
             'fields': ('bot_question', 'completion_criteria', 'context', 'tool_context'),
         }),
+        # Kept expanded (no 'collapse') so it's obvious at a glance which questions are auto-filled from
+        # the user's profile and won't be shown to logged-in users.
+        ('Profile Linking', {
+            'description': "Answer this question automatically from the logged-in user's profile. "
+                           "Guests, or users whose profile has no value for the key, are asked as usual.",
+            'fields': ('is_linked_to_profile', 'profile_key'),
+        }),
         ('Preprocessing', {
             'classes': ('collapse',),
             'fields': (
@@ -112,6 +121,9 @@ class CompanyStateMachineAdmin(InlineActionsMixin, admin.StackedInline):
             'fields': ('render_inline_actions',),
         }),
     )
+    formfield_overrides = {
+        models.JSONField: {'widget': PrettyJSONWidget},
+    }
 
     class Media:
         js = (
@@ -180,6 +192,9 @@ class CompanyStateMachineAdmin(InlineActionsMixin, admin.StackedInline):
 class VoiceProviderAdmin(admin.TabularInline):
     model = Voice
     extra = 1
+    formfield_overrides = {
+        models.JSONField: {'widget': PrettyJSONWidget},
+    }
 
     def get_queryset(self, request):
         qs = super().get_queryset(request)
@@ -230,6 +245,9 @@ class CompanyBotAdmin(InlineActionsModelAdminMixin, BatchUploadMixin, SimpleHist
     inlines = [VoiceProviderAdmin, CompanyBotProgramMappingInline]
     actions = ['duplicate_bot', 'export_selected_bots']
     inline_actions = None  # only the CompanyStateMachine inline uses inline-actions, not this changelist
+    formfield_overrides = {
+        models.JSONField: {'widget': PrettyJSONWidget},
+    }
 
     enable_batch_upload = True
     batch_load_foreign_keys = True
@@ -474,12 +492,9 @@ class CompanyBotAdmin(InlineActionsModelAdminMixin, BatchUploadMixin, SimpleHist
 
 @admin.register(CompanyChat)
 class CompanyChatAdmin(ExportAllFieldsMixin, admin.ModelAdmin):
-    list_display = ('session', 'sender', 'receiver', 'message', 'translated_message', 'created_at', 'stage')
+    list_display = ('session', 'sender_id', 'receiver_id', 'message', 'translated_message', 'created_at', 'stage')
     list_filter = (
         CustomAdvanceDateFilter,
-        ProfileCompanyChatFilter,
-        ProfileEmailFilter,
-        'session',
         CompanyChatCompanyFilter,
         'stage'
     )
@@ -491,6 +506,9 @@ class CompanyChatAdmin(ExportAllFieldsMixin, admin.ModelAdmin):
 
     export_filename = "company_chats.xlsx"
     resource_class = CompanyChatResource
+    formfield_overrides = {
+        models.JSONField: {'widget': PrettyJSONWidget},
+    }
 
     def get_queryset(self, request):
         qs = super().get_queryset(request)
@@ -549,9 +567,12 @@ class ChatSessionAdmin(ExportAllFieldsMixin, admin.ModelAdmin):
     )
     search_fields = ('session', 'title', 'profile__first_name')
     raw_id_fields = ('profile',)
-    readonly_fields = ('created_at',)
+    readonly_fields = ('created_at',"user_profile")
     date_hierarchy = 'created_at'
     ordering = ('-created_at',)
+    formfield_overrides = {
+        models.JSONField: {'widget': PrettyJSONWidget},
+    }
 
     resource_class = ChatSessionResource
 
@@ -692,10 +713,11 @@ class FlowAdmin(SimpleHistoryAdmin):
 
     list_display = (
         'flow_name', 'flow_route', 'bot', 'active', 'hidden',
-        'user_type', 'created_at'
+        'user_type', 'login_config', 'created_at'
     )
+    list_editable = ('login_config',)
     list_filter = (
-        'active', 'hidden', 'user_type',
+        'active', 'hidden', 'user_type', 'login_config',
         'bot__company', CustomAdvanceDateFilter, 'create_story'
     )
     search_fields = ('flow_name', 'flow_route', 'bot__name')
@@ -712,7 +734,10 @@ class FlowAdmin(SimpleHistoryAdmin):
             'description': 'Configure the bots associated with this flow.'
         }),
         ('Flow Settings', {
-            'fields': ('active', 'hidden', 'user_type', 'parent_flow', 'default_flow', 'image_config', 'create_story'),
+            'fields': (
+                'active', 'hidden', 'user_type', 'login_config',
+                'parent_flow', 'default_flow', 'image_config', 'create_story',
+            ),
         }),
         ('Advanced Settings', {
             'fields': ('websocket_url',),

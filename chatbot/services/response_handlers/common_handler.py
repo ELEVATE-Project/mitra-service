@@ -1,4 +1,5 @@
-from chatbot.models import ChatStatus, CompanyChat, CompanyBotTypeChoices, LLMProvider, BotVernacular
+from chatbot.models import ChatStatus, CompanyChat, CompanyBotTypeChoices, LLMProvider, BotVernacular, Profile
+from chatbot.models.enums import PreProcessType
 from chatbot.models.company_models import CompanyStateMachine
 from chatbot.services.response_handlers.base_response_handler import BaseResponseHandler
 from chatbot.utils.shiksha_chaupal.date_utils import handle_date_prompt
@@ -7,8 +8,12 @@ from chatbot.celery_tasks.handle_message import translate_and_send_message
 from chatbot.utils.langfuse_client import get_langfuse_client
 import logging
 import json
+from django.db.models import Max
 from json_repair import repair_json
 from chatbot.utils.media_preview.media_creation import create_and_upload_file
+from chatbot.utils.profile_autofill import auto_fill_profile_steps
+from chatbot.services.core.base_service import BaseChatService
+from chatbot.services.core.message_handler import MessageHandler
 
 logger = logging.getLogger('django')
 langfuse = get_langfuse_client()
@@ -146,7 +151,7 @@ class CommonResponseHandler(BaseResponseHandler):
     def _analyze_response(self, response):
         is_actual_function_call = self.is_function_call(response=response)
         if is_actual_function_call:
-            return True, None, None
+            return True, None, None, None
         extracted_response, reason_text, meta = self._extract_response_and_reason(response)
         if meta:
             flag = meta.get("should_function_call")
@@ -155,14 +160,14 @@ class CommonResponseHandler(BaseResponseHandler):
             if flag is True:
                 print("DEBUG: should_function_call detected via meta in _analyze_response")
                 logger.info("should_function_call detected via meta in _analyze_response")
-                return True, None, None
+                return True, None, None, None
         if extracted_response == '':
             print("DEBUG: Empty response detected after extraction, treating as function call for state transition")
-            return True, extracted_response, reason_text
-        return False, extracted_response, reason_text
+            return True, extracted_response, reason_text, meta
+        return False, extracted_response, reason_text, meta
 
     def analyze_response_for_postprocessing(self, response):
-        is_function_call, _, _ = self._analyze_response(response)
+        is_function_call, _, _, _ = self._analyze_response(response)
         return is_function_call
 
     def process_response(self, response, chat_session, chunks, streaming_completed=False, **kwargs):
@@ -195,13 +200,14 @@ class CommonResponseHandler(BaseResponseHandler):
                 is_function_call = True
                 expected_output_response = None
                 reason_text = None
+                response_meta = None
             else:
                 # Span: classifying whether the LLM response is a function call, a plain reply, or empty.
                 with langfuse.start_as_current_observation(
                     as_type="span",
                     name="analyze_response", input={"response_preview": str(response)[:300]}
                 ) as analyze_span:
-                    is_function_call, expected_output_response, reason_text = self._analyze_response(response)
+                    is_function_call, expected_output_response, reason_text, response_meta = self._analyze_response(response)
                     analyze_span.update(output={
                         "is_function_call": is_function_call,
                         "expected_output_response": expected_output_response,
@@ -288,7 +294,7 @@ class CommonResponseHandler(BaseResponseHandler):
                         expected_output_response is not None and expected_output_response != "") else response
                 result = self._handle_regular_response(
                     response=final_response, chat_session=chat_session, chunks=chunks, current_step=current_step,
-                    streaming_completed=streaming_completed, reason=reason_text, **kwargs
+                    streaming_completed=streaming_completed, reason=reason_text, response_meta=response_meta, **kwargs
                 )
                 process_response_span.update(output={"path": "regular_response", "result_preview": str(result)[:300]})
                 return result
@@ -528,6 +534,14 @@ class CommonResponseHandler(BaseResponseHandler):
             skip_next_stage_preprocessing = kwargs.get('skip_next_stage_preprocessing', False)
             target_stage = kwargs.get('target_stage')
             modified_bot_question = kwargs.get('modified_bot_question')
+
+            # Profile auto-fill (login feature): user_details comes from the orchestrator's response_params.
+            # Guests and other callers don't send it. Missing, not a dict, or an empty object all mean
+            # "guest" ({}), and the auto-fill below is skipped entirely, so the existing flow is unchanged.
+            user_details = kwargs.get('user_details')
+            if not isinstance(user_details, dict) or not user_details:
+                user_details = {}
+
             if skip_next_stage:
                 if target_stage and isinstance(target_stage, int):
                     if skip_next_stage_preprocessing:
@@ -544,8 +558,90 @@ class CommonResponseHandler(BaseResponseHandler):
             else:
                 chat_session.current_step += 1
 
-            total_steps = CompanyStateMachine.objects.filter(company_bot=company_bot).count()
-            if chat_session.current_step >= total_steps:
+            # Profile auto-fill: the step advance above (including any preprocessing skip) picked the next
+            # step. If that step, and possibly the ones after it, are linked to the user's profile and the
+            # profile has values for them, they are answered and saved here without asking the user, and
+            # current_step moves to the first step that still needs an answer. The code below then sends
+            # that step's question exactly as it would have sent the original one.
+            #
+            # Next-stage preprocessing (handle_response) ran for the step right after the current one. When
+            # that step gets auto-filled, the step we actually land on has had no preprocessing, so it is
+            # run here. If it says "skip", we move to the next existing step, try auto-fill from there, and
+            # run that step's preprocessing too, whether or not anything was filled (e.g. GRADE skipped for a
+            # working user, then COURSE_STREAM must also be checked). Every pass moves forward, so the loop
+            # always ends.
+            #
+            # Only logged-in users (non-empty user_details) get here; for guests autofill stays empty and
+            # the loop never runs.
+            autofill = {"step": chat_session.current_step, "filled_steps": [], "completed": False}
+            if user_details:
+                autofill = auto_fill_profile_steps(
+                    chat_session,
+                    company_bot,
+                    start_step=chat_session.current_step,
+                    user_profile=user_details.get('userProfile'),
+                    profile_id=profile_id,
+                    language=language,
+                )
+            auto_filled_steps = []
+            # Only entered when something was auto-filled; guests and the normal flow skip it. Each pass
+            # either breaks on a step that will be asked, ends the flow, or moves to a later step.
+            resolve_landed_step = bool(autofill["filled_steps"])
+            while resolve_landed_step:
+                if autofill["filled_steps"]:
+                    auto_filled_steps.extend(autofill["filled_steps"])
+                    # A question rewritten by earlier preprocessing belongs to a step that has now been
+                    # auto-filled or skipped, not to the step we will ask, so it must not be reused.
+                    modified_bot_question = None
+
+                    if autofill["completed"]:
+                        # Every remaining step came from the profile, so there is no question left to send.
+                        self._complete_flow_after_autofill(
+                            chat_session, autofill["step"], auto_filled_steps, handle_function_call_span,
+                            **kwargs
+                        )
+                        return response
+
+                    chat_session.current_step = autofill["step"]
+
+                preprocess_action, preprocess_question = self._preprocess_step_after_autofill(
+                    chat_session, **kwargs
+                )
+                if preprocess_action == 'modify_question':
+                    modified_bot_question = preprocess_question
+                if preprocess_action != 'skip':
+                    break
+
+                # Preprocessing skips the landed step: move to the next existing step (by order, so gaps such
+                # as 2 -> 5 are handled), which may itself be profile-linked. If the skipped step was the last
+                # one, the flow is over: stay on it and end the flow the same way as a full auto-fill.
+                next_step = CompanyStateMachine.objects.filter(
+                    company_bot=company_bot, step__gt=chat_session.current_step
+                ).order_by('step').values_list('step', flat=True).first()
+                if next_step is None:
+                    self._complete_flow_after_autofill(
+                        chat_session, chat_session.current_step, auto_filled_steps, handle_function_call_span,
+                        **kwargs
+                    )
+                    return response
+                chat_session.current_step = next_step
+                autofill = auto_fill_profile_steps(
+                    chat_session,
+                    company_bot,
+                    start_step=chat_session.current_step,
+                    user_profile=user_details.get('userProfile'),
+                    profile_id=profile_id,
+                    language=language,
+                )
+                # Next pass runs the landed step's preprocessing even when nothing was filled here.
+
+            # Compare against the highest step number, not the number of steps: with gaps (e.g. 1, 2, 5, 6)
+            # auto-fill can land on 5, which is >= the count (4) but not the last step. For steps 1..N the
+            # two are equal, so contiguous bots behave as before.
+            last_step = CompanyStateMachine.objects.filter(company_bot=company_bot).aggregate(
+                last_step=Max('step')
+            )['last_step']
+            if last_step is not None and chat_session.current_step >= last_step:
                 chat_session.session_status = ChatStatus.COMPLETED
             chat_session.save()
 
@@ -592,12 +688,82 @@ class CommonResponseHandler(BaseResponseHandler):
                 "new_step": chat_session.current_step,
                 "bot_question": bot_question,
                 "session_status": chat_session.session_status,
+                "auto_filled_steps": auto_filled_steps,
             })
             return response
 
+    def _complete_flow_after_autofill(self, chat_session, last_step, auto_filled_steps, span, **kwargs):
+        """
+        End the flow after profile auto-fill left no question to ask (every remaining step was auto-filled,
+        or preprocessing skipped the last one). Keeps current_step on the last real step and pushes today's
+        end-of-flow message (finish_reason "stop", source "bot") with an empty text. Sending nothing would
+        leave the frontend waiting, as it only ends the flow when it receives this message.
+        translate_and_send_message passes an empty message straight through untranslated.
+        """
+        chat_session.current_step = last_step
+        chat_session.session_status = ChatStatus.COMPLETED
+        chat_session.save()
+        self.translate_message(
+            message="", channel_name=kwargs['channel_name'], step_number=chat_session.current_step,
+            language=kwargs['language'], company_bot=kwargs['company_bot']
+        )
+        span.update(output={
+            "new_step": chat_session.current_step,
+            "auto_filled_steps": auto_filled_steps,
+            "session_status": chat_session.session_status,
+        })
+
+    def _preprocess_step_after_autofill(self, chat_session, **kwargs):
+        """
+        Run the preprocessing configured on the step reached after a profile auto-fill.
+
+        Mirrors the next-stage preprocessing in BaseResponseHandler.handle_response, which only covers the
+        step straight after the current one. Returns (action, modified_bot_question): action is
+        'skip', 'modify_question' or 'continue'. Any failure is logged and treated as 'continue', so the
+        question is still asked. `kwargs` are the handler kwargs (company_bot, messages, ...), passed on to
+        the preprocessor exactly as handle_response does, except for `messages` (see below).
+        """
+        company_bot = kwargs['company_bot']
+        state_machine = CompanyStateMachine.objects.filter(
+            company_bot=company_bot, step=chat_session.current_step
+        ).first()
+        if not state_machine:
+            return 'continue', None
+
+        # kwargs['messages'] was built by the orchestrator at the start of the request, before auto-fill
+        # saved its question/answer rows, and the preprocessors read only that list (they never query the
+        # session). Rebuild it from the session history with the same builder the orchestrator uses, so a
+        # skip / modify decision can depend on an auto-filled answer (e.g. role = HM). Only done when the
+        # step actually has preprocessing, so other steps cost no extra queries; on any error the original
+        # list is used and preprocessing still runs.
+        preprocess_kwargs = kwargs
+        if state_machine.preprocess_type != PreProcessType.NONE:
+            try:
+                company_chats = CompanyChat.objects.filter(session=kwargs['session_id']).order_by('created_at')
+                profile = Profile.objects.filter(id=kwargs.get('profile_id')).first()
+                messages = MessageHandler.prepare_messages(
+                    company_bot=company_bot, company_chats=company_chats, intro_mssg=kwargs.get('intro_mssg'),
+                    other_info=BaseChatService.get_user_profile_info(profile=profile)
+                )
+                preprocess_kwargs = {**kwargs, 'messages': messages}
+            except Exception as e:
+                logger.error(f"Could not refresh messages after profile auto-fill for step {state_machine.step}: {e}")
+
+        try:
+            result = self.preprocessing_service.execute_preprocessing(
+                state_machine, kwargs.get('system_prompt', []), **preprocess_kwargs
+            )
+        except Exception as e:
+            logger.error(f"Preprocessing after profile auto-fill failed for step {state_machine.step}: {e}")
+            return 'continue', None
+        action = result.get('action', 'continue')
+        if action == 'modify_question':
+            return action, result.get('modified_bot_question')
+        return action, None
+
     def _handle_regular_response(self, response, chat_session, company_bot,
                                  session_id, channel_name, language, profile_id,
-                                 chunks, current_step, reason=None,
+                                 chunks, current_step, reason=None, response_meta=None,
                                  streaming_completed=False, **kwargs):
         # Span: saving and sending the bot's plain-text reply for this turn.
         with langfuse.start_as_current_observation(
@@ -627,7 +793,7 @@ class CommonResponseHandler(BaseResponseHandler):
                 language=language, company_bot=company_bot, extra_content=extra_content
             )
 
-            other_params = {}
+            other_params = dict(response_meta) if isinstance(response_meta, dict) else {}
             if reason:
                 other_params['reason'] = reason
                 print(f"DEBUG: Adding reason to other_params: {reason}")
