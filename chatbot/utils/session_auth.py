@@ -1,106 +1,199 @@
+
 from django.db import IntegrityError, transaction
 
 from chatbot.models import Profile
+
+
+PROFILE_EMAIL_DOMAIN = "shikshalokam.org"
+
+
+def get_profile_email(device_id, user_details):
+    """
+    Generates a unique profile email for a device/user combination.
+
+    Guest:
+        UUID@shikshalokam.org
+
+    Authenticated:
+        UUID_userId@shikshalokam.org
+    """
+    device_id = device_id.replace("-", "")
+
+    if user_details is not None:
+        return (
+            f"{device_id}_{user_details.userId}"
+            f"@{PROFILE_EMAIL_DOMAIN}"
+        )
+
+    return f"{device_id}@{PROFILE_EMAIL_DOMAIN}"
 
 
 def find_mitra_profile(company, device_id, user_details):
     """
     Finds the Mitra profile for this request. Never creates.
 
-    device_id is the browser key (mitra_unique_device_id). It is stored in Profile.email.
+    Source of truth:
+      - Authenticated user: userid
+      - Guest user: email (device UUID)
 
     Logged in:
-      1. Profile with this Elevate userid (any company).
-      2. Profile with email == device_id in this company. Unbound: claim it.
-         Bound to this user: return it. Bound to another user: 409.
+      1. Search by Elevate userid.
+      2. If found, return the existing profile.
+      3. If not found, search using UUID_userId email.
+      4. If nothing is found, return None.
+
     Guest:
-      3. Profile with email == device_id, bound or not. Returned read-only.
+      1. Search using UUID email.
+      2. Return the existing guest profile if found.
+      3. Otherwise return None.
 
-    Returns (profile, error). error is (status, message) or None.
+    Returns (profile, error).
     """
+
+    # Authenticated user: userid is the source of truth.
     if user_details is not None:
-        profile = Profile.objects.filter(userid=user_details.userId).first()
+        profile = Profile.objects.filter(
+            userid=user_details.userId
+        ).first()
+
         if profile is not None:
             return profile, None
 
-    if device_id:
-        profile = Profile.objects.filter(email=device_id, company=company).first()
-        if profile is not None:
-            if user_details is None:
-                return profile, None
-            if profile.userid and profile.userid != user_details.userId:
-                return None, (409, "This browser is linked to another user")
-            if not profile.userid:
-                profile.userid = user_details.userId
-                profile.save(update_fields=["userid"])
-            return profile, None
+    # Guest: device email is the source of truth.
+    if not device_id:
+        return None, None
+
+    profile_email = get_profile_email(device_id, user_details)
+
+    profile = Profile.objects.filter(
+        email=profile_email,
+        company=company,
+    ).first()
+
+    if profile is not None:
+        return profile, None
 
     return None, None
 
 
 def create_mitra_profile(company, device_id, user_details, defaults):
     """
-    Creates a profile after find_mitra_profile found nothing.
-    The browser key is stored in email. If another request created the row first
-    (unique constraint), returns that row.
+    Creates a profile if no matching profile exists.
+
+    Guest:
+        UUID@shikshalokam.org
+
+    Authenticated:
+        UUID_userId@shikshalokam.org
+
+    If another concurrent request creates the profile first,
+    retrieves the existing profile.
+
     Returns (profile, error).
     """
+
     if not device_id:
         return None, (400, "device_id is required to create a profile")
 
-    userid = user_details.userId if user_details is not None else None
+    userid = (
+        user_details.userId
+        if user_details is not None
+        else None
+    )
+
+    profile_email = get_profile_email(device_id, user_details)
+
     try:
         with transaction.atomic():
             profile = Profile.objects.create(
                 userid=userid,
-                email=device_id,
+                email=profile_email,
                 company=company,
                 **defaults,
             )
+
         return profile, None
+
     except IntegrityError:
-        profile, error = find_mitra_profile(company, device_id, user_details)
+        # Another request might have created this profile already.
+        profile, error = find_mitra_profile(
+            company,
+            device_id,
+            user_details,
+        )
+
         if profile is not None:
             return profile, None
+
         return None, error or (409, "Profile could not be created")
 
 
 def resolve_request_profile(company, device_id, user_details):
     """
-    Used by the session flows. Finds first.
-    A logged-in user with no match gets a profile created from user/read data.
-    A guest with no match gets none here; /api/profile/ creates guest profiles.
+    Resolves the profile for session flows.
+
+    Authenticated:
+      1. Find profile using userid.
+      2. If not found, create a new authenticated profile.
+      3. Never reuse or claim the guest profile.
+
+    Guest:
+      1. Find profile using device UUID email.
+      2. Return existing guest profile if found.
+      3. Guest profile creation is handled by /api/profile/.
+
     Returns (profile, error).
     """
+
     if company is None:
         return None, None
 
-    profile, error = find_mitra_profile(company, device_id, user_details)
+    profile, error = find_mitra_profile(
+        company,
+        device_id,
+        user_details,
+    )
+
     if error or profile is not None:
         return profile, error
 
-    if user_details is not None and user_details.userProfile:
-        data = user_details.userProfile
+    # Create a new profile for an authenticated user.
+    if user_details is not None:
+        data = user_details.userProfile or {}
+
+        preferred_language = data.get("preferred_language") or {}
+
         return create_mitra_profile(
             company,
             device_id,
             user_details,
             defaults={
                 "first_name": data.get("name") or "",
-                "preferred_route": (data.get("preferred_language") or {}).get("value"),
+                "preferred_route": preferred_language.get("value"),
             },
         )
 
+    # Guest profile creation is handled by /api/profile/.
     return None, None
 
 
 def session_owned_by_other_user(session, user_details):
-    """True when the session is bound to a different Elevate user than the request's token."""
-    return bool(user_details is not None and session.user_id and session.user_id != user_details.userId)
+    """
+    True when the session is bound to a different Elevate user
+    than the request's token.
+    """
+    return bool(
+        user_details is not None
+        and session.user_id
+        and session.user_id != user_details.userId
+    )
 
 
 def bind_profile_to_session(session, profile):
-    """Sets the session's profile once. A session that already has a profile keeps it."""
+    """
+    Sets the session's profile once.
+    An existing session profile is never overwritten.
+    """
     if profile is not None and session.profile_id is None:
         session.profile = profile
         session.save(update_fields=["profile"])
@@ -108,27 +201,31 @@ def bind_profile_to_session(session, profile):
 
 def attach_user_to_session(session, user_details):
     """
-    Saves the Elevate user ID and the user's profile (the 'result' object
-    from user/read) on a session.
+    Saves the Elevate user ID and user profile snapshot on a session.
 
-    - Guests (user_details is None): no-op.
-    - Session bound to another user: no-op. The session is never rebound.
-    - Session bound to this user with a stored profile: no-op. The first snapshot is kept.
-    - Session bound to this user with no stored profile (earlier fetch failed):
-      retries the fetch and saves it once it succeeds.
-    - New session: saves user_id and the profile. user_id is saved even if the
-      fetch fails, so the retry above can match it later.
+    - Guests: no-op.
+    - Session bound to another user: no-op.
+    - Session already has a user profile snapshot: no-op.
+    - Session belongs to this user but snapshot is missing: retry.
+    - New session: save user_id and user profile snapshot.
+
+    Existing sessions are never reassigned to another user.
     """
+
     if user_details is None:
         return
 
     if session.user_id and session.user_id != user_details.userId:
         return
 
-    if session.user_id == user_details.userId and session.user_profile is not None:
+    if (
+        session.user_id == user_details.userId
+        and session.user_profile is not None
+    ):
         return
 
     profile = user_details.userProfile
+
     if profile is None:
         if not session.user_id:
             session.user_id = user_details.userId
@@ -137,4 +234,5 @@ def attach_user_to_session(session, user_details):
 
     session.user_id = user_details.userId
     session.user_profile = profile
+
     session.save(update_fields=["user_id", "user_profile"])

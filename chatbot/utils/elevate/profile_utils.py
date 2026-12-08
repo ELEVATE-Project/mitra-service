@@ -3,6 +3,9 @@ import requests
 from chatbot.models import Profile, Company, SessionFlowName
 from chatbot.models.geo_models import ProfileAddress
 import json_repair
+import logging
+
+logger = logging.getLogger('django')
 
 elevate_base_url = os.getenv('ELEVATE_BASE_URL')
 
@@ -112,3 +115,49 @@ def handle_elevate_profile(access_token):
         print(f"Unexpected error: {e}")
 
     return {}
+
+
+def call_elevate_logout(access_token, refresh_token=None):
+    """
+    Ends the session on Elevate.
+
+    Access token: X-auth-token header
+    Refresh token: form-urlencoded request body
+
+    A 401 means the access token is already invalid/expired.
+    """
+
+    url = f"{elevate_base_url}/user/v1/account/logout"
+
+    headers = {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "x-auth-token": access_token,
+    }
+
+    payload = {}
+
+    if refresh_token:
+        payload["refresh_token"] = refresh_token
+
+    try:
+        response = requests.post(
+            url,
+            headers=headers,
+            data=payload,
+            timeout=10,
+        )
+
+    except requests.RequestException:
+        logger.exception("Elevate logout unreachable")
+        return False, "Elevate logout unavailable"
+
+    if response.status_code in (200, 401):
+        return True, None
+
+    logger.error(
+        "Elevate logout returned %s: %s",
+        response.status_code,
+        response.text[:200],
+    )
+
+    return False, f"Elevate logout failed ({response.status_code})"

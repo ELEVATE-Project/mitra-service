@@ -6,8 +6,8 @@ from django.core.cache import cache
 
 logger = logging.getLogger(__name__)
 
-PROFILE_CACHE_TTL = 600  # seconds
-REQUEST_TIMEOUT = 10     # seconds
+PROFILE_CACHE_TTL = 60 # seconds
+REQUEST_TIMEOUT = 20     # seconds
 
 
 def get_user_profile(user_id, token, fresh=False):

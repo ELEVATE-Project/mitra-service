@@ -15,7 +15,8 @@ from chatbot.models.geo_models import ProfileAddress
 from chatbot.models.profile_models import Profile
 from chatbot.serializer.profile_serializer import ProfileSerializer
 from chatbot.translate.ai4Bharat.transliterate import call_ai4bharat_transliterate_api
-from chatbot.utils.session_auth import find_mitra_profile
+from chatbot.utils.session_auth import find_mitra_profile,get_profile_email
+from chatbot.utils.elevate.profile_utils import call_elevate_logout
 
 logger = logging.getLogger('django')
 
@@ -30,16 +31,17 @@ def generate_session_id(request):
         return JsonResponse({'error': 'Failed to create session.'}, status=500)
 
 
+
 @api_view(['POST'])
 def post_profile(request):
     try:
-        # Copy so the body can be edited. userid is never accepted from the body:
-        # it comes only from the verified x-auth-token.
         data = request.data.copy()
+
+        # Never accept userid from the request body.
         data.pop('userid', None)
 
-        # device_id is the browser key (mitra_unique_device_id). It is stored in Profile.email.
         device_id = (data.get('device_id') or '').strip()
+
         if not device_id or 'company' not in data:
             return Response({
                 'status': 'error',
@@ -50,32 +52,54 @@ def post_profile(request):
         details = getattr(request, 'user_details', None)
 
         first_name = data.get('first_name', '')
-        target_language = data.get('preferred_route', None)
-        if first_name and first_name != '' and target_language:
+        target_language = data.get('preferred_route')
+
+        if first_name and target_language:
             first_names = call_ai4bharat_transliterate_api(
-                source_language='en', target_language=target_language, message_body=first_name
+                source_language='en',
+                target_language=target_language,
+                message_body=first_name
             )
+
             if first_names and isinstance(first_names, dict):
                 first_names = first_names.get('content', [])
-            if first_names and isinstance(first_names, list) and len(first_names) > 0:
+
+            if isinstance(first_names, list) and first_names:
                 data['first_name'] = first_names[0]
 
-        # handling the latest flow
-        flow_route = data.get('latest_flow', None)
-        if flow_route:
-            flow = Flow.objects.values('id').get(flow_route=flow_route)
-            data['latest_flow'] = flow.get('id')
+        # Handle latest flow.
+        flow_route = data.get('latest_flow')
 
-        profile, error = find_mitra_profile(company, device_id, details)
+        if flow_route:
+            flow = Flow.objects.values('id').get(
+                flow_route=flow_route
+            )
+            data['latest_flow'] = flow['id']
+
+        # Resolve existing profile.
+        profile, error = find_mitra_profile(
+            company,
+            device_id,
+            details
+        )
+
         if error:
-            return Response({'status': 'error', 'message': error[1]}, status=error[0])
+            return Response({
+                'status': 'error',
+                'message': error[1]
+            }, status=error[0])
+
         if profile is not None:
             return Response(ProfileSerializer(profile).data)
 
-        # The stored email is always the browser key, never the Elevate email.
-        data['email'] = device_id
+        # Generate profile email based on authentication.
+        data['email'] = get_profile_email(
+            device_id,
+            details
+        )
 
         serializer = ProfileSerializer(data=data)
+
         if not serializer.is_valid():
             return Response({
                 'status': 'error',
@@ -83,19 +107,37 @@ def post_profile(request):
                 'errors': serializer.errors
             }, status=400)
 
-        save_kwargs = {'company': company}
+        save_kwargs = {
+            'company': company
+        }
+
         if details is not None:
             save_kwargs['userid'] = details.userId
+
         try:
             with transaction.atomic():
                 serializer.save(**save_kwargs)
+
         except IntegrityError:
-            # Another request created this profile first. Return that row.
-            profile, error = find_mitra_profile(company, device_id, details)
+            # Handle concurrent profile creation.
+            profile, error = find_mitra_profile(
+                company,
+                device_id,
+                details
+            )
+
             if error:
-                return Response({'status': 'error', 'message': error[1]}, status=error[0])
+                return Response({
+                    'status': 'error',
+                    'message': error[1]
+                }, status=error[0])
+
             if profile is None:
-                return Response({'status': 'error', 'message': 'Profile could not be saved'}, status=409)
+                return Response({
+                    'status': 'error',
+                    'message': 'Profile could not be saved'
+                }, status=409)
+
             return Response(ProfileSerializer(profile).data)
 
         return Response(serializer.data)
@@ -112,11 +154,12 @@ def post_profile(request):
             'message': 'Flow does not exist'
         }, status=404)
 
-    except Exception as e:
-        traceback.print_exc()
+    except Exception:
+        logger.exception("Profile creation failed")
+
         return Response({
             'status': 'error',
-            'message': str(e)
+            'message': 'Profile creation failed'
         }, status=500)
 
 
@@ -177,25 +220,38 @@ def login(request):
 @api_view(['POST'])
 def logout(request):
     try:
-        # Blacklist the token, if an Authorization header with a token was sent.
-        parts = request.headers.get('Authorization', '').split(' ')
-        token = parts[1] if len(parts) == 2 else None
-        if token:
-            BlacklistedToken.objects.create(token=token)
+        access_token = request.headers.get('X-auth-token')
+        refresh_token = request.headers.get('X-auth-token')
 
-        # Clear the session data to log the user out
-        request.session.clear()
+        if not access_token:
+            return Response({
+                'status': 'error',
+                'message': 'X-auth-token is required'
+            }, status=400)
 
-        response = Response({
+        ok, error = call_elevate_logout(
+            access_token,
+            refresh_token
+        )
+
+        if not ok:
+            return Response({
+                'status': 'error',
+                'message': error
+            }, status=502)
+
+        # Clear the local Django session if this endpoint
+        # owns a Django session.
+        # request.session.flush()
+
+        return Response({
             'status': 'ok',
             'message': 'Logout successful'
         }, status=200)
 
-        response.delete_cookie('sessionid')
-        return response
-    except Exception as e:
-        traceback.print_exc()
+    except Exception:
+        logger.exception("Logout failed")
         return Response({
             'status': 'error',
-            'message': str(e)
+            'message': 'Logout failed'
         }, status=500)
