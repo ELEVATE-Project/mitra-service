@@ -17,7 +17,7 @@ from chatbot.serializer.profile_serializer import ProfileSerializer
 from chatbot.translate.ai4Bharat.transliterate import call_ai4bharat_transliterate_api
 from chatbot.utils.session_auth import find_mitra_profile,get_profile_email
 from chatbot.utils.elevate.profile_utils import call_elevate_logout
-
+from middleware.user_details import clear_user_profile_cache
 logger = logging.getLogger('django')
 
 
@@ -228,6 +228,8 @@ def logout(request):
                 'status': 'error',
                 'message': 'X-auth-token is required'
             }, status=400)
+        details = getattr(request, 'user_details', None)
+        user_id = details.userId if details else None
 
         ok, error = call_elevate_logout(
             access_token,
@@ -243,6 +245,9 @@ def logout(request):
         # Clear the local Django session if this endpoint
         # owns a Django session.
         # request.session.flush()
+         # Clear cached user profile after successful logout.
+        if user_id:
+            clear_user_profile_cache(user_id)
 
         return Response({
             'status': 'ok',

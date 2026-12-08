@@ -51,6 +51,18 @@ def get_user_profile(user_id, token, fresh=False):
     cache.set(cache_key, body, PROFILE_CACHE_TTL)
     return body, None
 
+def clear_user_profile_cache(user_id):
+    """
+    Remove cached user profile data for the given user.
+    """
+    if not user_id:
+        return
+
+    cache_key = f"user_profile:{user_id}"
+    cache.delete(cache_key)
+
+    logger.info("User profile cache cleared for user_id: %s", user_id)
+
 
 class UserDetails:
     """

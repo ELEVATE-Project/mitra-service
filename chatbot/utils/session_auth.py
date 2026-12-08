@@ -159,7 +159,10 @@ def resolve_request_profile(company, device_id, user_details):
 
     # Create a new profile for an authenticated user.
     if user_details is not None:
-        data = user_details.userProfile or {}
+        if not user_details.userProfile:
+            # user/read failed. Do not create a row without profile data.
+            return None, user_details.profileError or (503, "Profile data unavailable, please retry")
+        data = user_details.userProfile
 
         preferred_language = data.get("preferred_language") or {}
 
