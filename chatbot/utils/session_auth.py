@@ -7,6 +7,17 @@ from chatbot.models import Profile
 PROFILE_EMAIL_DOMAIN = "shikshalokam.org"
 
 
+def normalize_device_id(device_id):
+    """
+    Returns the bare device id: no email domain, no dashes. Empty string if missing.
+
+    Clients send either the raw UUID or the older email form
+    ("<uuid without dashes>@shikshalokam.org", still sent by cached frontend builds).
+    Both must map to the same profile, so the domain is dropped before the email is built.
+    """
+    return (device_id or "").split("@", 1)[0].replace("-", "").strip()
+
+
 def get_profile_email(device_id, user_details):
     """
     Generates a unique profile email for a device/user combination.
@@ -16,8 +27,12 @@ def get_profile_email(device_id, user_details):
 
     Authenticated:
         UUID_userId@shikshalokam.org
+
+    Returns None when device_id has no usable id.
     """
-    device_id = device_id.replace("-", "")
+    device_id = normalize_device_id(device_id)
+    if not device_id:
+        return None
 
     if user_details is not None:
         return (
@@ -60,7 +75,7 @@ def find_mitra_profile(company, device_id, user_details):
             return profile, None
 
     # Guest: device email is the source of truth.
-    if not device_id:
+    if not normalize_device_id(device_id):
         return None, None
 
     profile_email = get_profile_email(device_id, user_details)
@@ -92,7 +107,7 @@ def create_mitra_profile(company, device_id, user_details, defaults):
     Returns (profile, error).
     """
 
-    if not device_id:
+    if not normalize_device_id(device_id):
         return None, (400, "device_id is required to create a profile")
 
     userid = (
