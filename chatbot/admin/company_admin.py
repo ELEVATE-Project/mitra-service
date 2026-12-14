@@ -553,8 +553,8 @@ class CompanyChatAdmin(ExportAllFieldsMixin, admin.ModelAdmin):
 @admin.register(ChatSession)
 class ChatSessionAdmin(ExportAllFieldsMixin, admin.ModelAdmin):
     list_display = (
-        'session', 'get_first_name', 'session_status', 'session_type', 'current_question', 'total_steps',
-        'created_at'
+        'session', 'get_first_name', 'session_status', 'session_type', 'reference_from',
+        'current_question', 'total_steps', 'created_at'
     )
     list_filter = (
         'session',
@@ -563,11 +563,13 @@ class ChatSessionAdmin(ExportAllFieldsMixin, admin.ModelAdmin):
         'project_id',
         'session_status',
         'session_type',
+        'reference_from',  # filter sessions by where they were created (mitra / external app)
         CustomAdvanceDateFilter,
     )
     search_fields = ('session', 'title', 'profile__first_name')
     raw_id_fields = ('profile',)
-    readonly_fields = ('created_at',"user_profile")
+    # reference_from is set once when the session is created and must never change.
+    readonly_fields = ('created_at', "user_profile", 'reference_from')
     date_hierarchy = 'created_at'
     ordering = ('-created_at',)
     formfield_overrides = {

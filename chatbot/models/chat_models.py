@@ -6,6 +6,10 @@ from chatbot.utils.audio_provider_utils import text_translate_provider
 import json_repair
 
 from chatbot.utils.chat_utils import get_guided_chat
+from chatbot.models.fields import LowercaseCharField
+
+# Value of ChatSession.reference_from for sessions created inside Mitra itself.
+REFERENCE_FROM_MITRA = "mitra"
 
 
 class ChatSession(models.Model):
@@ -27,6 +31,22 @@ class ChatSession(models.Model):
     project_id = models.CharField(max_length=400, null=True, blank=True)
     user_id = models.CharField(max_length=400, null=True, blank=True)
     session_type = models.CharField(max_length=255, null=True, blank=True)
+    # Where this session was created: "mitra" for sessions started inside Mitra,
+    # or the name of the external app that created it and redirected the user
+    # to Mitra (e.g. "saathi").
+    # - Set once, at creation, and never changed afterwards. It is read-only in
+    #   ChatSessionSerializer and in the admin form for that reason.
+    # - Defaults to "mitra" in Django (default) and in the database itself
+    #   (db_default), so rows inserted without a value, even by raw SQL, get it.
+    # - LowercaseCharField stores it trimmed and lower case; empty input becomes "mitra".
+    reference_from = LowercaseCharField(
+        max_length=50,
+        default=REFERENCE_FROM_MITRA,
+        db_default=REFERENCE_FROM_MITRA,
+        help_text="Where the session was created: 'mitra' for sessions started in Mitra, "
+                  "or the external app name (e.g. 'saathi'). Stored in lower case; "
+                  "set once at creation and never changed.",
+    )
     other_params = models.JSONField(null=True, blank=True)
     user_profile = models.JSONField(
         null=True,

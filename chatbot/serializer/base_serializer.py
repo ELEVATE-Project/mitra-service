@@ -17,6 +17,10 @@ class ChatSessionSerializer(serializers.ModelSerializer):
     class Meta:
         model = ChatSession
         fields = '__all__'
+        # reference_from is returned in responses but can't be set or changed
+        # through this API (/api/chatsession/ is open to guests). Only server
+        # code sets it, once, when the session is created; otherwise it is "mitra".
+        read_only_fields = ('reference_from',)
 
     def create(self, validated_data):
         phone = validated_data.pop('phone', None)
