@@ -34,6 +34,7 @@ from rest_framework.routers import DefaultRouter
 from chatbot.views.Media.media_api_views import MediaViewSet
 from chatbot.views.template_details_view import TemplateDetailsView
 from chatbot.views.file_upload import PresignedUploadView,PresignedDownloadView
+from chatbot.views.external_session_views import external_chat_session_progress
 
 
 app_name = "chatbot"
@@ -89,6 +90,10 @@ urlpatterns = [
          name='chatsession-retrieve-update-destroy'),
     path('api/chatsession/<str:session>/', ChatSessionRetrieveUpdateDestroyViewSession.as_view(),
          name='chatsession-retrieve-update-destroy'),
+    # External app integration (Saathi). Token required: the
+    # "/api/external/chat-session/" prefix is in AUTH_ROUTES (middleware/route_config.py).
+    path('api/external/chat-session/<str:session>/', external_chat_session_progress,
+         name='external-chat-session-progress'),
 
     # Flow APIs
     path('api/flow-image-config/', FlowImageConfigView.as_view(), name='flow-image-config'),

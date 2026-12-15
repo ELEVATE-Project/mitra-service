@@ -104,4 +104,8 @@ GUEST_URLS = (
 # Protected: a valid token is required, or the guard returns 401.
 AUTH_ROUTES = (
     "/api/get-profile-details/",
+    # External app integration (Saathi): create session (PUT) and session
+    # progress (GET /<session>/). Both need a verified x-auth-token, so this
+    # prefix must never be added to GUEST_URLS.
+    "/api/external/chat-session/",
 )
