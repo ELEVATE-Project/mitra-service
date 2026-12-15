@@ -104,4 +104,5 @@ GUEST_URLS = (
 # Protected: a valid token is required, or the guard returns 401.
 AUTH_ROUTES = (
     "/api/get-profile-details/",
+    "/api/external/chat-session/",
 )

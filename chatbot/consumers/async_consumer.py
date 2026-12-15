@@ -242,48 +242,72 @@ class AsyncSocketConsumer(AsyncBaseConsumer):
     @database_sync_to_async
     def create_chat_session(self, session_id, profile, company_bot, ip_address, user_details):
         """Returns (chat_session, None) or (None, error)."""
-        step_number = 1
-        if profile and profile.first_name and profile.first_name != '':
-            try:
-                challenges_step = CompanyStateMachine.objects.get(
-                    company_bot=company_bot, name="CHALLENGES"
-                )
-                step_number = challenges_step.step
-            except CompanyStateMachine.DoesNotExist:
-                step_number = 1
-
-        cs, cs_created = ChatSession.objects.get_or_create(
-            session=session_id,
-            defaults={
-                'profile': profile,
-                'current_step': step_number,
-                'language': self.route,
-                'company_bot': company_bot,
-                'session_status': ChatStatus.IN_PROGRESS,
-                'session_type': self.flow_name
-            }
-        )
+        # Callable: get_or_create evaluates it only when it creates the row.
+        defaults = {
+            'profile': profile,
+            'current_step': lambda: self.resolve_initial_step(company_bot, profile),
+            'language': self.route,
+            'company_bot': company_bot,
+            'session_status': ChatStatus.IN_PROGRESS,
+            'session_type': self.flow_name
+        }
+        cs, cs_created = ChatSession.objects.get_or_create(session=session_id, defaults=defaults)
         logger.info("Chatsession: %s %s", cs, cs_created)
 
         # Reconnecting to a session that belongs to another Elevate user is refused.
         if session_owned_by_other_user(cs, user_details):
             return None, (409, "This session belongs to another user")
 
+        # A session is bound to one bot. Connecting with a different bot_route is refused.
+        if cs.company_bot_id is not None and cs.company_bot_id != company_bot.id:
+            return None, (409, "This session belongs to a different bot")
+
         attach_user_to_session(cs, user_details)
         bind_profile_to_session(cs, profile)
 
+        # The session's profile wins over the client's profileid once it is known.
+        if cs.profile_id is not None:
+            self.profile_id = cs.profile_id
+
         if not cs_created:
-            if cs.language != self.route:
-                cs.language = self.route
+            update_fields = ["language", "other_params"]
+            cs.language = self.route
             other_params = cs.other_params or {}
             other_params["ip_address"] = ip_address
             cs.other_params = other_params
-            cs.save(update_fields=["language", "other_params"])
+
+            # Sessions pre-created over HTTP (e.g. POST /api/external/chat-session/)
+            # leave some fields empty. Fill each one only when it is still unset.
+            for field in ('current_step', 'company_bot', 'session_status', 'session_type'):
+                # attname (company_bot_id) avoids a DB fetch just to test for null.
+                if getattr(cs, cs._meta.get_field(field).attname) is None:
+                    value = defaults[field]
+                    if field == 'current_step':
+                        # Use the session's own profile: it may differ from the one resolved here.
+                        value = self.resolve_initial_step(company_bot, cs.profile)
+                    setattr(cs, field, value)
+                    update_fields.append(field)
+
+            cs.save(update_fields=update_fields)
         else:
             cs.other_params = {"ip_address": ip_address}
             cs.save(update_fields=["other_params"])
 
         return cs, None
+
+    @staticmethod
+    def resolve_initial_step(company_bot, profile):
+        """
+        First step for a new conversation: the CHALLENGES step when the profile
+        already has a name (the intro steps collect it), otherwise step 1.
+        """
+        if profile and profile.first_name:
+            challenges_step = CompanyStateMachine.objects.filter(
+                company_bot=company_bot, name="CHALLENGES"
+            ).first()
+            if challenges_step is not None:
+                return challenges_step.step
+        return 1
 
     @database_sync_to_async
     def translate_message(self, message):
