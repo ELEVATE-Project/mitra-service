@@ -166,4 +166,5 @@ urlpatterns = [
 
    # External app integration (e.g. Saathi): create a session, then redirect the user to Mitra
    path('api/external/chat-session/', external_create_chat_session, name='external-create-chat-session'),
+   path('api/generate-access-token/', api_views.generate_access_token, name="generate-access-token"),
 ]
