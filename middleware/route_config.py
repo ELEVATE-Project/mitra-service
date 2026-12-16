@@ -98,6 +98,7 @@ GUEST_URLS = (
 
     # Template details
     "/api/template-details/",
+    "/api/generate-access-token/",
 )
 
 

@@ -16,8 +16,9 @@ from chatbot.models.profile_models import Profile
 from chatbot.serializer.profile_serializer import ProfileSerializer
 from chatbot.translate.ai4Bharat.transliterate import call_ai4bharat_transliterate_api
 from chatbot.utils.session_auth import find_mitra_profile,get_profile_email
-from chatbot.utils.elevate.profile_utils import call_elevate_logout
+from chatbot.utils.elevate.profile_utils import call_elevate_logout,call_elevate_generate_token
 from middleware.user_details import clear_user_profile_cache
+
 logger = logging.getLogger('django')
 
 
@@ -260,3 +261,39 @@ def logout(request):
             'status': 'error',
             'message': 'Logout failed'
         }, status=500)
+
+@api_view(['POST'])
+def generate_access_token(request):
+    data = request.data
+
+    # A JSON array or other non-object body has no refresh_token field.
+    if not isinstance(data, dict):
+        return Response({
+            'status': 'error',
+            'message': 'Request body must be an object'
+        }, status=400)
+
+    refresh_token = data.get('refresh_token')
+
+    if not isinstance(refresh_token, str):
+        return Response({
+            'status': 'error',
+            'message': 'refresh_token must be a string'
+        }, status=400)
+
+    refresh_token = refresh_token.strip()
+    if not refresh_token:
+        return Response({
+            'status': 'error',
+            'message': 'refresh_token is required'
+        }, status=400)
+
+    access_token, error = call_elevate_generate_token(refresh_token)
+    if error:
+        status_code, message = error
+        return Response({'status': 'error', 'message': message}, status=status_code)
+
+    return Response({
+        'responseCode': 'OK',
+        'result': {'access_token': access_token},
+    }, status=200)
