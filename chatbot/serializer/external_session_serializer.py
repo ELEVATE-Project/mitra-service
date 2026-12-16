@@ -52,8 +52,12 @@ class ExternalChatSessionCreateSerializer(serializers.Serializer):
     def validate_return_url(self, value):
         # https only in production. http is allowed only when DEBUG is on (local/dev).
         allowed_schemes = {"https", "http"} if settings.DEBUG else {"https"}
-        parsed = urlparse(value)
-        if parsed.scheme not in allowed_schemes or not parsed.netloc:
+        try:
+            parsed = urlparse(value)
+        except ValueError:
+            # e.g. "https://[" (malformed IPv6 host) raises instead of parsing.
+            parsed = None
+        if parsed is None or parsed.scheme not in allowed_schemes or not parsed.netloc:
             raise serializers.ValidationError(
                 f"return_url must be an absolute URL with scheme {' or '.join(sorted(allowed_schemes))}"
             )

@@ -5,6 +5,9 @@ import traceback
 import jwt
 from channels.db import database_sync_to_async
 from django.conf import settings
+from django.db.models import Value
+from django.db.models.functions import Coalesce
+from django.utils import timezone
 
 from chatbot.celery_tasks.common_chat_tasks import save_in_company_db
 from chatbot.celery_tasks.flow_tasks import get_flow_response
@@ -270,25 +273,33 @@ class AsyncSocketConsumer(AsyncBaseConsumer):
             self.profile_id = cs.profile_id
 
         if not cs_created:
-            update_fields = ["language", "other_params"]
             cs.language = self.route
             other_params = cs.other_params or {}
             other_params["ip_address"] = ip_address
             cs.other_params = other_params
+            cs.save(update_fields=["language", "other_params"])
 
             # Sessions pre-created over HTTP (e.g. POST /api/external/chat-session/)
-            # leave some fields empty. Fill each one only when it is still unset.
-            for field in ('current_step', 'company_bot', 'session_status', 'session_type'):
-                # attname (company_bot_id) avoids a DB fetch just to test for null.
-                if getattr(cs, cs._meta.get_field(field).attname) is None:
-                    value = defaults[field]
-                    if field == 'current_step':
-                        # Use the session's own profile: it may differ from the one resolved here.
-                        value = self.resolve_initial_step(company_bot, cs.profile)
-                    setattr(cs, field, value)
-                    update_fields.append(field)
+            # leave some fields empty. Fill them in SQL with COALESCE so a value
+            # already in the database (set by a concurrent connection) always wins
+            # over this possibly stale in-memory copy.
+            fill_values = {}
+            if cs.current_step is None:
+                # Use the session's own profile: it may differ from the one resolved here.
+                fill_values['current_step'] = self.resolve_initial_step(company_bot, cs.profile)
+            if cs.company_bot_id is None:
+                fill_values['company_bot'] = company_bot.id
+            if cs.session_status is None:
+                fill_values['session_status'] = defaults['session_status']
+            if cs.session_type is None and defaults['session_type'] is not None:
+                fill_values['session_type'] = defaults['session_type']
 
-            cs.save(update_fields=update_fields)
+            if fill_values:
+                ChatSession.objects.filter(pk=cs.pk).update(
+                    updated_at=timezone.now(),  # .update() skips auto_now
+                    **{field: Coalesce(field, Value(value)) for field, value in fill_values.items()},
+                )
+                cs.refresh_from_db(fields=list(fill_values))
         else:
             cs.other_params = {"ip_address": ip_address}
             cs.save(update_fields=["other_params"])
@@ -298,15 +309,15 @@ class AsyncSocketConsumer(AsyncBaseConsumer):
     @staticmethod
     def resolve_initial_step(company_bot, profile):
         """
-        First step for a new conversation: the CHALLENGES step when the profile
-        already has a name (the intro steps collect it), otherwise step 1.
+        Commenting out this logic as I feel it's a hardcoding to skip to
+        CHALLENGES step when the user details exists
         """
-        if profile and profile.first_name:
-            challenges_step = CompanyStateMachine.objects.filter(
-                company_bot=company_bot, name="CHALLENGES"
-            ).first()
-            if challenges_step is not None:
-                return challenges_step.step
+        # if profile and profile.first_name:
+        #     challenges_step = CompanyStateMachine.objects.filter(
+        #         company_bot=company_bot, name="CHALLENGES"
+        #     ).first()
+        #     if challenges_step is not None:
+        #         return challenges_step.step
         return 1
 
     @database_sync_to_async
