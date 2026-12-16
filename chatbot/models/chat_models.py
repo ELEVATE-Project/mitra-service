@@ -7,9 +7,7 @@ import json_repair
 
 from chatbot.utils.chat_utils import get_guided_chat
 from chatbot.models.fields import LowercaseCharField
-
-# Value of ChatSession.reference_from for sessions created inside Mitra itself.
-REFERENCE_FROM_MITRA = "mitra"
+from chatbot.models.enums import REFERENCE_FROM_MITRA
 
 
 class ChatSession(models.Model):

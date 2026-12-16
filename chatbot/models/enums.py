@@ -4,6 +4,11 @@ from django.db import models
 from django.utils.translation import gettext_lazy as _
 
 
+# Value of ChatSession.reference_from for sessions created inside Mitra itself.
+# External apps send their own name (e.g. "saathi") and may never send this value.
+REFERENCE_FROM_MITRA = "mitra"
+
+
 class ChatStatus(models.TextChoices):
     """
     Represents the lifecycle status of a chat session.
