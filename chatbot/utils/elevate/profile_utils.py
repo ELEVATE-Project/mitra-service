@@ -161,3 +161,41 @@ def call_elevate_logout(access_token, refresh_token=None):
     )
 
     return False, f"Elevate logout failed ({response.status_code})"
+
+def call_elevate_generate_token(refresh_token):
+    """
+    Exchanges a refresh token for a new access token on Elevate.
+    Returns (access_token, error). error is (status, message) or None.
+    """
+    
+    url = f"{elevate_base_url}/user/v1/account/generateToken"
+
+    try:
+        response = requests.post(
+            url,
+            headers={"Content-Type": "application/x-www-form-urlencoded","origin": os.environ.get("ELEVATE_ORIGIN")},
+            data={"refresh_token": refresh_token},
+            timeout=10,
+        )
+    except requests.RequestException:
+        logger.exception("Elevate generateToken unreachable")
+        return None, (502, "Elevate unavailable")
+    print("Generate token status: ", response.status_code, "Response: ", response.text)
+    if response.status_code in (401, 403):
+        return None, (401, "Refresh token rejected")
+    if response.status_code != 200:
+        logger.error("Elevate generateToken returned %s", response.status_code)
+        return None, (502, f"Elevate error {response.status_code}")
+
+    try:
+        body = response.json()
+    except ValueError:
+        return None, (502, "Invalid response from Elevate")
+
+    token = (body.get("result") or {}).get("access_token")
+    if not token:
+        # 200 without a token is treated as a rejected refresh token.
+        # Confirm this against the real Elevate response.
+        return None, (401, "Refresh token rejected")
+
+    return token, None

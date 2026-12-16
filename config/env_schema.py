@@ -232,4 +232,5 @@ ENV_SCHEMA = {
         "LANGFUSE_ENABLED",
         "ON",
     ),
+    "ELEVATE_ORIGIN": req("Elevate origin URL"),
 }
