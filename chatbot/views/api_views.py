@@ -264,7 +264,24 @@ def logout(request):
 
 @api_view(['POST'])
 def generate_access_token(request):
-    refresh_token = (request.data.get('refresh_token') or '').strip()
+    data = request.data
+
+    # A JSON array or other non-object body has no refresh_token field.
+    if not isinstance(data, dict):
+        return Response({
+            'status': 'error',
+            'message': 'Request body must be an object'
+        }, status=400)
+
+    refresh_token = data.get('refresh_token')
+
+    if not isinstance(refresh_token, str):
+        return Response({
+            'status': 'error',
+            'message': 'refresh_token must be a string'
+        }, status=400)
+
+    refresh_token = refresh_token.strip()
     if not refresh_token:
         return Response({
             'status': 'error',
@@ -276,7 +293,6 @@ def generate_access_token(request):
         status_code, message = error
         return Response({'status': 'error', 'message': message}, status=status_code)
 
-    # Same shape the FE reads: response.data.result.access_token
     return Response({
         'responseCode': 'OK',
         'result': {'access_token': access_token},

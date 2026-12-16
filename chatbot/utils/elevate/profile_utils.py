@@ -180,7 +180,7 @@ def call_elevate_generate_token(refresh_token):
     except requests.RequestException:
         logger.exception("Elevate generateToken unreachable")
         return None, (502, "Elevate unavailable")
-    print("Generate token status: ", response.status_code, "Response: ", response.text)
+    logger.info("Elevate generateToken status=%s", response.status_code)
     if response.status_code in (401, 403):
         return None, (401, "Refresh token rejected")
     if response.status_code != 200:
@@ -192,10 +192,11 @@ def call_elevate_generate_token(refresh_token):
     except ValueError:
         return None, (502, "Invalid response from Elevate")
 
-    token = (body.get("result") or {}).get("access_token")
-    if not token:
-        # 200 without a token is treated as a rejected refresh token.
-        # Confirm this against the real Elevate response.
-        return None, (401, "Refresh token rejected")
+    if not isinstance(body, dict) or not isinstance(body.get("result"), dict):
+        return None, (502, "Invalid response from Elevate")
+
+    token = body["result"].get("access_token")
+    if not isinstance(token, str) or not token.strip():
+        return None, (502, "Invalid response from Elevate")
 
     return token, None
