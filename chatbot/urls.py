@@ -162,4 +162,5 @@ urlpatterns = [
    
    #get elevate profile details
    path('api/get-profile-details/', get_profile_details, name="get-profile-details"),
+   path('api/generate-access-token/', api_views.generate_access_token, name="generate-access-token"),
 ]
