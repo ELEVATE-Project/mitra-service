@@ -107,4 +107,5 @@ AUTH_ROUTES = (
     "/api/get-profile-details/",
     # External app integration (Saathi): create session (POST) and session
     "/api/external/chat-session/",
+    "/api/external/create-chat-session/",
 )

@@ -32,7 +32,7 @@ REFERENCE_FROM_PATTERN = re.compile(r"^[a-z0-9_-]{1,50}$")
 
 class ExternalChatSessionCreateSerializer(serializers.Serializer):
     """
-    Validates the body of POST /api/external/chat-session/.
+    Validates the body of POST /api/external/create-chat-session/.
 
     Field-level checks only. The flow lookup and the language check against
     flow.languages need the database, so the view does them.
