@@ -1,3 +1,5 @@
+import logging
+
 from django.db import models
 from chatbot.models import CompanyChat, Profile, CompanyBot, ChatStatus, LLMModel, Voice, VoiceType, LLMProvider, \
     ChatType, StoryLanguageChoices
@@ -6,6 +8,8 @@ from chatbot.utils.audio_provider_utils import text_translate_provider
 import json_repair
 
 from chatbot.utils.chat_utils import get_guided_chat
+
+logger = logging.getLogger('django')
 
 
 class ChatSession(models.Model):
@@ -44,6 +48,10 @@ class ChatSession(models.Model):
             company_bot = CompanyBot.objects.filter(route='/mohini_title').first()
 
         if not company_bot:
+            logger.info(
+                "[chat_session_debug] save_title: no '/mohini_title' bot found, nothing saved. session=%s pk=%s unsaved_instance=%s",
+                self.session, self.pk, self._state.adding,
+            )
             return
 
         messages = get_guided_chat(
@@ -74,6 +82,13 @@ class ChatSession(models.Model):
                 output_title = response.get('content')
 
         self.title = output_title
+        logger.info(
+            "[chat_session_debug] save_title: calling self.save(). unsaved_instance=%s (True => NEW ChatSession row INSERTED here) "
+            "session=%s pk=%s profile_id=%s company_bot_id=%s session_type=%s session_status=%s "
+            "current_step=%s language=%s user_id=%s",
+            self._state.adding, self.session, self.pk, self.profile_id, self.company_bot_id,
+            self.session_type, self.session_status, self.current_step, self.language, self.user_id,
+        )
         self.save()
 
     def _get_prompt(self, company_bot):
