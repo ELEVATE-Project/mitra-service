@@ -65,6 +65,10 @@ class AsyncSocketConsumer(AsyncBaseConsumer):
             text_data_json = json.loads(text_data)
             message_type = text_data_json.get('type', None)
             company_chat_status = None
+            logger.info(
+                "[chat_session_debug] ws/common receive: channel=%s type=%s keys=%s current self.session_id=%s self.bot_route=%s",
+                self.channel_name, message_type, list(text_data_json.keys()), self.session_id, self.bot_route,
+            )
 
             if message_type == 'authenticate':
                 self.session_id = text_data_json.get('sessionid')
@@ -75,6 +79,12 @@ class AsyncSocketConsumer(AsyncBaseConsumer):
                 self.flow_name = text_data_json.get('flow_name')
                 self.ip_address = text_data_json.get('address')
                 self.access_token = text_data_json.get('access_token')
+                logger.info(
+                    "[chat_session_debug] ws/common authenticate payload: channel=%s sessionid=%s profileid=%s device_id=%s "
+                    "route(language)=%s bot_route=%s flow_name=%s address=%s has_access_token=%s",
+                    self.channel_name, self.session_id, self.profile_id, self.device_id, self.route,
+                    self.bot_route, self.flow_name, self.ip_address, bool(self.access_token),
+                )
 
                 # Used only to choose the company for the bot lookup. The session's profile
                 # is resolved from the token and device_id below, not from profileid.
@@ -85,20 +95,47 @@ class AsyncSocketConsumer(AsyncBaseConsumer):
                 )
 
                 self.user_details = await self.handle_access_token(self.access_token)
+                logger.info(
+                    "[chat_session_debug] ws/common authenticate: session=%s lookup_profile found=%s company_id=%s user_id=%s",
+                    self.session_id, profile is not None, getattr(profile, 'company_id', None),
+                    getattr(self.user_details, 'userId', None),
+                )
 
                 if self.user_details is None and not self.device_id:
+                    logger.warning(
+                        "[chat_session_debug] ws/common authenticate ABORT: guest without device_id. session=%s channel=%s "
+                        "(self.session_id already set, no ChatSession created here)",
+                        self.session_id, self.channel_name,
+                    )
                     await self.refuse_socket("device_id is required for guests.", 400)
                     return
 
                 self.company_bot = await self.get_company_bot(profile, self.bot_route)
                 if self.company_bot is None:
+                    logger.warning(
+                        "[chat_session_debug] ws/common authenticate ABORT: bot not found. session=%s bot_route=%s company_id=%s "
+                        "channel=%s (socket stays OPEN, self.session_id set, no ChatSession created)",
+                        self.session_id, self.bot_route, getattr(profile, 'company_id', None), self.channel_name,
+                    )
                     await self.send_error("Bot not found for this route.")
                     return
+                logger.info(
+                    "[chat_session_debug] ws/common authenticate: session=%s company_bot_id=%s company_id=%s bot_type=%s",
+                    self.session_id, self.company_bot.id, self.company_bot.company_id, self.company_bot.bot_type,
+                )
 
                 profile_result, error = await self.resolve_profile_for_socket(
                     self.company_bot, self.user_details
                 )
+                logger.info(
+                    "[chat_session_debug] ws/common authenticate: session=%s resolved profile_id=%s error=%s device_id=%s user_id=%s",
+                    self.session_id, getattr(profile_result, 'id', None), error, self.device_id,
+                    getattr(self.user_details, 'userId', None),
+                )
                 if error:
+                    logger.warning(
+                        "[chat_session_debug] ws/common authenticate ABORT: profile resolve error=%s session=%s", error, self.session_id,
+                    )
                     await self.refuse_socket(error[1], error[0])
                     return
 
@@ -106,10 +143,20 @@ class AsyncSocketConsumer(AsyncBaseConsumer):
                     self.session_id, profile_result, self.company_bot, self.ip_address, self.user_details
                 )
                 if error:
+                    logger.warning(
+                        "[chat_session_debug] ws/common authenticate ABORT: create_chat_session error=%s session=%s",
+                        error, self.session_id,
+                    )
                     await self.refuse_socket(error[1], error[0])
                     return
+                logger.info("[chat_session_debug] ws/common authenticate OK: session=%s", self.session_id)
             else:
                 if not self.session_id or not self.bot_route:
+                    logger.warning(
+                        "[chat_session_debug] ws/common message before successful authenticate: channel=%s type=%s session_id=%s "
+                        "bot_route=%s",
+                        self.channel_name, message_type, self.session_id, self.bot_route,
+                    )
                     error_msg = "Authentication required. Please send authentication message first with type='authenticate', sessionid, profileid, route, and bot_route."
                     logger.error("Unauthenticated message attempt: %s", error_msg)
                     await self.send_error(error_msg)
@@ -134,6 +181,14 @@ class AsyncSocketConsumer(AsyncBaseConsumer):
                 chat_session = await database_sync_to_async(
                     lambda: ChatSession.objects.filter(session=self.session_id).order_by('-created_at').first()
                 )()
+                logger.info(
+                    "[chat_session_debug] ws/common user message: session=%s row_exists=%s pk=%s profile_id=%s company_bot_id=%s "
+                    "session_type=%s session_status=%s current_step=%s consumer_company_bot_id=%s",
+                    self.session_id, chat_session is not None, getattr(chat_session, 'pk', None),
+                    getattr(chat_session, 'profile_id', None), getattr(chat_session, 'company_bot_id', None),
+                    getattr(chat_session, 'session_type', None), getattr(chat_session, 'session_status', None),
+                    getattr(chat_session, 'current_step', None), getattr(self.company_bot, 'id', None),
+                )
 
                 current_stage = None
                 if chat_session and self.company_bot and self.company_bot.bot_type == CompanyBotTypeChoices.STATE_MACHINE:
@@ -252,6 +307,12 @@ class AsyncSocketConsumer(AsyncBaseConsumer):
             except CompanyStateMachine.DoesNotExist:
                 step_number = 1
 
+        logger.info(
+            "[chat_session_debug] create_chat_session: get_or_create session=%s defaults: profile_id=%s current_step=%s language=%s "
+            "company_bot_id=%s session_status=%s session_type(flow_name)=%s",
+            session_id, getattr(profile, 'id', None), step_number, self.route,
+            getattr(company_bot, 'id', None), ChatStatus.IN_PROGRESS, self.flow_name,
+        )
         cs, cs_created = ChatSession.objects.get_or_create(
             session=session_id,
             defaults={
@@ -264,13 +325,27 @@ class AsyncSocketConsumer(AsyncBaseConsumer):
             }
         )
         logger.info("Chatsession: %s %s", cs, cs_created)
+        logger.info(
+            "[chat_session_debug] create_chat_session: created=%s (False => existing row, defaults IGNORED) session=%s pk=%s "
+            "profile_id=%s company_bot_id=%s session_type=%s session_status=%s current_step=%s user_id=%s",
+            cs_created, cs.session, cs.pk, cs.profile_id, cs.company_bot_id, cs.session_type,
+            cs.session_status, cs.current_step, cs.user_id,
+        )
 
         # Reconnecting to a session that belongs to another Elevate user is refused.
         if session_owned_by_other_user(cs, user_details):
+            logger.warning(
+                "[chat_session_debug] create_chat_session: session=%s owned by user_id=%s, request user_id=%s",
+                session_id, cs.user_id, getattr(user_details, 'userId', None),
+            )
             return None, (409, "This session belongs to another user")
 
         attach_user_to_session(cs, user_details)
         bind_profile_to_session(cs, profile)
+        logger.info(
+            "[chat_session_debug] create_chat_session: after attach/bind session=%s profile_id=%s user_id=%s has_user_profile=%s",
+            cs.session, cs.profile_id, cs.user_id, cs.user_profile is not None,
+        )
 
         if not cs_created:
             if cs.language != self.route:

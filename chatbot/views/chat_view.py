@@ -277,6 +277,12 @@ def non_llm_chat_view(request):
 
     # Verified by JWTAuthMiddleware. None for guests and invalid tokens.
     details = getattr(request, "user_details", None)
+    logger.info(
+        "[chat_session_debug] non_llm_chat_view request: session=%s device_id=%s language=%s flow_name=%s company_bot=%s user_id=%s "
+        "has_message=%s has_asr_audio=%s body_keys=%s",
+        session, device_id, language, flow_name, company_bot, getattr(details, "userId", None),
+        bool(message), bool(asr_audio), list(body.keys()),
+    )
 
     # Shape the auto-fill helper expects. Empty for guests, so auto-fill is skipped.
     user_details = {}
@@ -299,6 +305,7 @@ def non_llm_chat_view(request):
         if not v
     ]
     if missing:
+        logger.warning("[chat_session_debug] non_llm_chat_view reject: missing=%s session=%s", missing, session)
         return Response({"error": f"{', '.join(missing)} are required."}, status=400)
 
     is_new_session = False
@@ -318,22 +325,40 @@ def non_llm_chat_view(request):
             )
             .get(session=session)
         )
+        logger.info(
+            "[chat_session_debug] non_llm_chat_view: EXISTING row session=%s pk=%s profile_id=%s company_bot_id=%s session_type=%s "
+            "session_status=%s current_step=%s user_id=%s (request flow_name/company_bot not applied)",
+            chat_session.session, chat_session.pk, chat_session.profile_id, chat_session.company_bot_id,
+            chat_session.session_type, chat_session.session_status, chat_session.current_step, chat_session.user_id,
+        )
     except ChatSession.DoesNotExist:
+        logger.info(
+            "[chat_session_debug] non_llm_chat_view: no row for session=%s, creating with company_bot=%s flow_name=%s language=%s "
+            "(None here => null column)",
+            session, company_bot, flow_name, language,
+        )
         if details is None and not device_id:
+            logger.warning("[chat_session_debug] non_llm_chat_view reject: guest without device_id session=%s", session)
             return Response({"error": "device_id is required for guests."}, status=400)
 
         resolved_company_bot = None
         if company_bot:
             resolved_company_bot = CompanyBot.objects.filter(id=company_bot).first()
             if not resolved_company_bot:
+                logger.warning("[chat_session_debug] non_llm_chat_view reject: invalid company_bot=%s session=%s", company_bot, session)
                 return Response({"error": "Invalid company_bot."}, status=400)
 
         company = resolved_company_bot.company if resolved_company_bot else None
         profile, error = resolve_request_profile(company, device_id, details)
+        logger.info(
+            "[chat_session_debug] non_llm_chat_view: session=%s company_id=%s resolved profile_id=%s error=%s",
+            session, getattr(company, "id", None), getattr(profile, "id", None), error,
+        )
         if error:
             status_code, error_message = error
             return Response({"error": error_message}, status=status_code)
         if profile is None:
+            logger.warning("[chat_session_debug] non_llm_chat_view reject: profile not found session=%s device_id=%s", session, device_id)
             return Response({"error": "Profile not found for this session."}, status=400)
 
         initial_step = 1
@@ -355,9 +380,19 @@ def non_llm_chat_view(request):
         )
         chat_session.save()
         is_new_session = True
+        logger.info(
+            "[chat_session_debug] non_llm_chat_view: CREATED row session=%s pk=%s profile_id=%s company_bot_id=%s session_type=%s "
+            "session_status=%s current_step=%s language=%s",
+            chat_session.session, chat_session.pk, chat_session.profile_id, chat_session.company_bot_id,
+            chat_session.session_type, chat_session.session_status, chat_session.current_step, language,
+        )
 
     # A session bound to another Elevate user cannot be used by this request.
     if session_owned_by_other_user(chat_session, details):
+        logger.warning(
+            "[chat_session_debug] non_llm_chat_view reject: session=%s owned by user_id=%s, request user_id=%s",
+            session, chat_session.user_id, getattr(details, "userId", None),
+        )
         return Response({"error": "This session belongs to another user."}, status=409)
 
     # A session created without a profile (for example by a guest) gets one bound once.
@@ -365,6 +400,10 @@ def non_llm_chat_view(request):
     if chat_session.profile_id is None and chat_session.company_bot_id:
         profile, error = resolve_request_profile(
             chat_session.company_bot.company, device_id, details
+        )
+        logger.info(
+            "[chat_session_debug] non_llm_chat_view: session=%s had no profile; resolved profile_id=%s error=%s",
+            session, getattr(profile, "id", None), error,
         )
         if error:
             status_code, error_message = error
@@ -374,11 +413,18 @@ def non_llm_chat_view(request):
     attach_user_to_session(chat_session, details)
 
     if chat_session.session_status == ChatStatus.COMPLETED:
+        logger.info("[chat_session_debug] non_llm_chat_view reject: session=%s already COMPLETED", session)
         return Response({"error": "Chat session is already marked as completed"}, status=400)
 
     company_bot_id = chat_session.company_bot_id
 
     if not company_bot_id:
+        logger.warning(
+            "[chat_session_debug] non_llm_chat_view reject: NO company_bot on session=%s pk=%s profile_id=%s session_type=%s session_status=%s "
+            "current_step=%s",
+            session, chat_session.pk, chat_session.profile_id, chat_session.session_type,
+            chat_session.session_status, chat_session.current_step,
+        )
         return Response({"error": "No bot configured for this session."}, status=400)
 
     if chat_session.current_step is None or not CompanyStateMachine.objects.filter(
@@ -405,11 +451,18 @@ def non_llm_chat_view(request):
 
     state_machine = states.get(current_step)
     if not state_machine:
+        logger.warning(
+            "[chat_session_debug] non_llm_chat_view reject: no state machine step=%s bot=%s session=%s", current_step, company_bot_id, session,
+        )
         return Response(
             {"error": f"No state machine found for step {current_step}."}, status=400
         )
 
     if state_machine["operation_type"] != OperationTypeChoices.NON_LLM:
+        logger.warning(
+            "[chat_session_debug] non_llm_chat_view reject: step=%s operation_type=%s not NON_LLM session=%s",
+            current_step, state_machine["operation_type"], session,
+        )
         return Response({"error": "Current step is not a NON_LLM step."}, status=400)
 
     # Determine next_state and next_to_next_state by sequence order
@@ -424,6 +477,10 @@ def non_llm_chat_view(request):
             break
 
     if not next_state:
+        logger.info(
+            "[chat_session_debug] non_llm_chat_view reject: no next state after step=%s session=%s status=%s",
+            current_step, session, chat_session.session_status,
+        )
         return Response({
             "error": "Chat session is already marked as completed"
         }, status=400)
@@ -433,6 +490,7 @@ def non_llm_chat_view(request):
     # The session's profile is the sender. It is bound once above, so it cannot change later.
     sender_id = chat_session.profile_id
     if sender_id is None:
+        logger.warning("[chat_session_debug] non_llm_chat_view reject: no profile on session=%s pk=%s", session, chat_session.pk)
         return Response({"error": "No profile resolved for this session."}, status=400)
 
     try:
@@ -545,6 +603,10 @@ def non_llm_chat_view(request):
         )
 
     chat_session.save(update_fields=update_fields)
+    logger.info(
+        "[chat_session_debug] non_llm_chat_view: saved %s session=%s current_step=%s session_status=%s",
+        update_fields, session, chat_session.current_step, chat_session.session_status,
+    )
 
     bot_message = next_state["bot_question"]
     translated_bot_message = None
