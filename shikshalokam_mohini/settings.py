@@ -469,61 +469,62 @@ REST_FRAMEWORK = {
     'DEFAULT_SCHEMA_CLASS': 'rest_framework.schemas.coreapi.AutoSchema'
 }
 
+LOG_TO_FILE = os.getenv('LOG_TO_FILE', 'True').lower() == 'true'
+
+_handlers = {
+    'console': {
+        'class': 'logging.StreamHandler',
+        'stream': 'ext://sys.stdout',
+        'formatter': 'verbose',
+    },
+}
+_logger_handlers = ['console']
+
+if LOG_TO_FILE:
+    _handlers['debug_file'] = {
+        'level': 'DEBUG',
+        'class': 'logging.handlers.WatchedFileHandler',
+        'filename': os.path.join(LOGGING_DIR, 'debug.log'),
+        'formatter': 'verbose',
+    }
+
+    _handlers['info_file'] = {
+        'level': 'INFO',
+        'class': 'logging.handlers.WatchedFileHandler',
+        'filename': os.path.join(LOGGING_DIR, 'info.log'),
+        'formatter': 'verbose',
+    }
+
+    _handlers['warning_file'] = {
+        'level': 'WARNING',
+        'class': 'logging.handlers.WatchedFileHandler',
+        'filename': os.path.join(LOGGING_DIR, 'error.log'),
+        'formatter': 'verbose',
+    }
+
+    _handlers['error_file'] = {
+        'level': 'ERROR',
+        'class': 'logging.handlers.WatchedFileHandler',
+        'filename': os.path.join(LOGGING_DIR, 'error.log'),
+        'formatter': 'verbose',
+    }
+
+    _logger_handlers += ['debug_file', 'error_file', 'warning_file', 'info_file']
+
 LOGGING = {
     'version': 1,
     'disable_existing_loggers': False,
-    'handlers': {
-        'debug_file': {
-            'level': 'DEBUG',
-            'class': 'logging.handlers.TimedRotatingFileHandler',
-            'filename': os.path.join(LOGGING_DIR, 'debug.log'),
-            'when': 'midnight',  # Rotate daily
-            'interval': 1,        # 1 day interval
-            'backupCount': 30,     # Keep 30 backup copies
-            'formatter': 'verbose',
-            "delay": False,
-        },
-        'info_file': {
-            'level': 'INFO',
-            'class': 'logging.handlers.TimedRotatingFileHandler',
-            'filename': os.path.join(LOGGING_DIR, 'info.log'),
-            'when': 'midnight',  # Rotate daily
-            'interval': 1,        # 1 day interval
-            'backupCount': 30,     # Keep 30 backup copies
-            'formatter': 'verbose',
-            "delay": False,
-        },
-        'warning_file': {
-            'level': 'WARNING',
-            'class': 'logging.handlers.TimedRotatingFileHandler',
-            'filename': os.path.join(LOGGING_DIR, 'error.log'),
-            'when': 'midnight',  # Rotate daily
-            'interval': 1,        # 1 day interval
-            'backupCount': 30,     # Keep 30 backup copies
-            'formatter': 'verbose',
-            "delay": False,
-        },
-        'error_file': {
-            'level': 'ERROR',
-            'class': 'logging.handlers.TimedRotatingFileHandler',
-            'filename': os.path.join(LOGGING_DIR, 'error.log'),
-            'when': 'midnight',  # Rotate daily
-            'interval': 1,        # 1 day interval
-            'backupCount': 30,     # Keep 30 backup copies
-            'formatter': 'verbose',
-            "delay": False,
-        },
-    },
+    'handlers': _handlers,
     'loggers': {
         'django': {
-            'handlers': ['debug_file', 'info_file', 'warning_file', 'error_file'],
+            'handlers': _logger_handlers,
             'level': os.getenv('DEFAULT_LOG_LEVEL', 'INFO'),
             'propagate': False,
         },
     },
     'formatters': {
         'verbose': {
-            'format': '{levelname} {asctime} {module} {message}',
+            'format': '{levelname} {asctime} pid={process} {module} {message}',
             'style': '{',
         },
     },
