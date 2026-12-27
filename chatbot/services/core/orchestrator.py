@@ -97,7 +97,8 @@ class ChatOrchestrator:
                 )
 
                 prompt_to_use = self.prompt_builder.build_system_prompt(
-                    company_bot=session_data['company_bot'], state_machine=state_machine
+                    company_bot=session_data['company_bot'], state_machine=state_machine,
+                    context=self.prompt_builder.get_prompt_context(session_data.get('chat_session'))
                 )
 
                 response_params = {

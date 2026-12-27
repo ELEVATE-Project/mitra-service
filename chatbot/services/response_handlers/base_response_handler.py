@@ -8,6 +8,7 @@ from chatbot.llm_models.llm_script import handle_bedrock_model, handle_openai_re
 from chatbot.models import BotVernacular, ChatSession, ChatStatus, LLMProvider, CompanyBotTypeChoices
 from chatbot.models.company_models import CompanyStateMachine
 from chatbot.models.enums import OperationTypeChoices, PreProcessOutputMode
+from chatbot.services.core.prompt_builder import PromptBuilder
 from chatbot.services.postprocessing.postprocessing_service import PostprocessingService
 from chatbot.services.preprocessing.preprocessing_service import PreprocessingService
 from chatbot.utils.langfuse_client import get_langfuse_client
@@ -124,6 +125,8 @@ class BaseResponseHandler(ABC):
             input={"session_id": session_id, "route": kwargs.get('language')},
         ) as handle_response_span:
             chat_session = ChatSession.objects.get(session=session_id)
+            # Session context variables for pre/post-processor prompts; travels in kwargs to every call site.
+            kwargs['prompt_context'] = PromptBuilder.get_prompt_context(chat_session)
             chunks = []
             is_function_call = False
 

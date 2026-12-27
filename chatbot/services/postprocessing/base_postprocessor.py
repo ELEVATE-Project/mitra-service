@@ -37,12 +37,15 @@ class SimplePostprocessor(BasePostprocessor):
                 'content': str(llm_response)
             })
 
-        # Build simple prompt with LLM response context
-        simple_prompt = self._build_simple_prompt(
-            state_machine.postprocess_prompt, company_bot, llm_response
-        )
-
         try:
+            from chatbot.services.core.prompt_builder import PromptBuilder
+
+            # Only the configured prompt is rendered; llm_response is appended raw afterwards.
+            postprocess_prompt = PromptBuilder.render_variables_in_prompt(
+                state_machine.postprocess_prompt, kwargs.get('prompt_context')
+            )
+            simple_prompt = self._build_simple_prompt(postprocess_prompt, company_bot, llm_response)
+
             if company_bot.provider == LLMProvider.BEDROCK_CONVERSE:
                 response = handle_bedrock_model(
                     system_prompt=simple_prompt,
@@ -114,7 +117,9 @@ class ComplexPostprocessor(BasePostprocessor):
             # Build prompt using the postprocess bot's context
             prompt_builder = PromptBuilder()
 
-            system_prompt = prompt_builder.build_system_prompt(postprocess_bot, None)
+            system_prompt = prompt_builder.build_system_prompt(
+                postprocess_bot, None, context=kwargs.get('prompt_context')
+            )
 
             if postprocess_bot.provider == LLMProvider.BEDROCK_CONVERSE:
                 response = handle_bedrock_model(

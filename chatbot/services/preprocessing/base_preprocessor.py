@@ -31,10 +31,14 @@ class SimplePreprocessor(BasePreprocessor):
         company_bot = kwargs.get('company_bot')
         messages = kwargs.get('messages', [])
 
-        # Build simple prompt
-        simple_prompt = self._build_simple_prompt(state_machine.preprocess_prompt, company_bot)
-
         try:
+            from chatbot.services.core.prompt_builder import PromptBuilder
+
+            preprocess_prompt = PromptBuilder.render_variables_in_prompt(
+                state_machine.preprocess_prompt, kwargs.get('prompt_context')
+            )
+            simple_prompt = self._build_simple_prompt(preprocess_prompt, company_bot)
+
             if company_bot.provider == LLMProvider.BEDROCK_CONVERSE:
                 response = handle_bedrock_model(
                     system_prompt=simple_prompt,
@@ -94,7 +98,9 @@ class ComplexPreprocessor(BasePreprocessor):
             # Build prompt using the preprocess bot's context
             prompt_builder = PromptBuilder()
 
-            system_prompt = prompt_builder.build_system_prompt(preprocess_bot, None)
+            system_prompt = prompt_builder.build_system_prompt(
+                preprocess_bot, None, context=kwargs.get('prompt_context')
+            )
 
             if preprocess_bot.provider == LLMProvider.BEDROCK_CONVERSE:
                 response = handle_bedrock_model(
