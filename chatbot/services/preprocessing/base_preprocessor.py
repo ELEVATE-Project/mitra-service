@@ -1,6 +1,7 @@
 from abc import ABC, abstractmethod
 import logging
 
+from chatbot.services.core.prompt_builder import PromptBuilder
 from chatbot.models import LLMProvider
 
 logger = logging.getLogger('django')
@@ -32,7 +33,6 @@ class SimplePreprocessor(BasePreprocessor):
         messages = kwargs.get('messages', [])
 
         try:
-            from chatbot.services.core.prompt_builder import PromptBuilder
 
             preprocess_prompt = PromptBuilder.render_variables_in_prompt(
                 state_machine.preprocess_prompt, kwargs.get('prompt_context')
