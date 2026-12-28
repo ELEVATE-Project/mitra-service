@@ -22,9 +22,9 @@ from chatbot.views import api_views
 from chatbot.views.bhashini_views import text_speech_view, speech_text, text_translation_view, text_transliterate_view
 from chatbot.views.chat_view import save_chats_view, create_chatsession, save_ptm_chats, non_llm_chat_view
 from chatbot.views.drf_views import CompanyChatListCreateView, CompanyChatRetrieveUpdateDestroyView, \
-    CompanyBotListCreateView, CompanyBotRetrieveUpdateDestroyView, ProfileListCreateView, \
-    ProfileRetrieveUpdateDestroyView, ChatSessionListCreateView, ChatSessionRetrieveUpdateDestroyView, \
-    ChatSessionRetrieveUpdateDestroyViewSession, BotVernacularListCreateView, BotVernacularRetrieveUpdateDestroyView, \
+    CompanyBotListView, CompanyBotRetrieveView, ProfileListCreateView, \
+    ProfileRetrieveUpdateDestroyView, ChatSessionListView, ChatSessionRetrieveView, \
+    ChatSessionRetrieveBySessionView, BotVernacularListCreateView, BotVernacularRetrieveUpdateDestroyView, \
     FlowImageConfigView, FlowLanguagesView, FlowConnectionInfoView
 from chatbot.views.mitra_views import \
     create_project_view
@@ -64,9 +64,8 @@ urlpatterns = [
     path('api/companychat/<int:pk>/', CompanyChatRetrieveUpdateDestroyView.as_view(),
          name='companychat-retrieve-update-destroy'),
 
-    path('api/companybot/', CompanyBotListCreateView.as_view(), name='companybot-list-create'),
-    path('api/companybot/<int:pk>/', CompanyBotRetrieveUpdateDestroyView.as_view(),
-         name='companybot-retrieve-update-destroy'),
+    path('api/companybot/', CompanyBotListView.as_view(), name='companybot-list'),
+    path('api/companybot/<int:pk>/', CompanyBotRetrieveView.as_view(), name='companybot-retrieve'),
 
     path('api/bot_vernacular/', BotVernacularListCreateView.as_view(), name='bot_vernacular-list-create'),
     path('api/bot_vernacular/<int:pk>/', BotVernacularRetrieveUpdateDestroyView.as_view(),
@@ -86,11 +85,10 @@ urlpatterns = [
     path('api/profileuser/<int:pk>/', ProfileRetrieveUpdateDestroyView.as_view(),
          name='profile-user-retrieve-update-destroy'),
 
-    path('api/chatsession/', ChatSessionListCreateView.as_view(), name='chatsession-list-create'),
-    path('api/chatsession/<int:pk>/', ChatSessionRetrieveUpdateDestroyView.as_view(),
-         name='chatsession-retrieve-update-destroy'),
-    path('api/chatsession/<str:session>/', ChatSessionRetrieveUpdateDestroyViewSession.as_view(),
-         name='chatsession-retrieve-update-destroy'),
+    path('api/chatsession/', ChatSessionListView.as_view(), name='chatsession-list'),
+    path('api/chatsession/<int:pk>/', ChatSessionRetrieveView.as_view(), name='chatsession-retrieve'),
+    path('api/chatsession/<str:session>/', ChatSessionRetrieveBySessionView.as_view(),
+         name='chatsession-retrieve-by-session'),
     # External app integration (Saathi). Token required: the
     # "/api/external/chat-session/" prefix is in AUTH_ROUTES (middleware/route_config.py).
     path('api/external/chat-session/<str:session>/', external_chat_session_progress,

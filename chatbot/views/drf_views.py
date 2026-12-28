@@ -27,14 +27,16 @@ class CompanyChatRetrieveUpdateDestroyView(generics.RetrieveUpdateAPIView):
     serializer_class = CompanyChatSerializer
 
 
-class CompanyBotListCreateView(generics.ListCreateAPIView):
+class CompanyBotListView(generics.ListAPIView):
+    """Read-only (GET). Bots are managed via Django admin, never through this guest route."""
     queryset = CompanyBot.objects.all()
     serializer_class = CompanyBotSerializer
     filter_backends = [django_filters.rest_framework.DjangoFilterBackend]
     filterset_fields = ['name', 'company__name', 'llm_model', 'company__slug', 'route']
 
 
-class CompanyBotRetrieveUpdateDestroyView(generics.RetrieveUpdateAPIView):
+class CompanyBotRetrieveView(generics.RetrieveAPIView):
+    """Read-only (GET). Bots are managed via Django admin, never through this guest route."""
     queryset = CompanyBot.objects.all()
     serializer_class = CompanyBotSerializer
 
@@ -121,21 +123,23 @@ class ProfileRetrieveUpdateDestroyView(generics.RetrieveUpdateAPIView):
     serializer_class = ProfileSerializer
 
 
-class ChatSessionListCreateView(generics.ListCreateAPIView):
+# /api/chatsession/ routes are guest-accessible, so they are read-only (GET). Sessions are
+# created/changed only by server code, so session_context stays fixed for a session's lifetime.
+class ChatSessionListView(generics.ListAPIView):
     queryset = ChatSession.objects.all()
     serializer_class = ChatSessionSerializer
     filter_backends = [django_filters.rest_framework.DjangoFilterBackend, ChatSessionProfileFilter]
     filterset_fields = ['session', 'project_id', 'user_id', 'profile', 'session_type']
 
 
-class ChatSessionRetrieveUpdateDestroyView(generics.RetrieveUpdateAPIView):
+class ChatSessionRetrieveView(generics.RetrieveAPIView):
     queryset = ChatSession.objects.all()
     serializer_class = ChatSessionSerializer
     filter_backends = [django_filters.rest_framework.DjangoFilterBackend]
     filterset_fields = ['session']
 
 
-class ChatSessionRetrieveUpdateDestroyViewSession(generics.RetrieveUpdateAPIView):
+class ChatSessionRetrieveBySessionView(generics.RetrieveAPIView):
     queryset = ChatSession.objects.all()
     serializer_class = ChatSessionSerializer
     lookup_field = 'session'

@@ -32,8 +32,8 @@ class ChatSession(models.Model):
     # Where this session was created: "mitra" for sessions started inside Mitra,
     # or the name of the external app that created it and redirected the user
     # to Mitra (e.g. "saathi").
-    # - Set once, at creation, and never changed afterwards. It is read-only in
-    #   ChatSessionSerializer and in the admin form for that reason.
+    # - Set once, at creation, and never changed afterwards. The /api/chatsession/
+    #   routes are GET-only and the admin form has it read-only for that reason.
     # - Defaults to "mitra" in Django (default) and in the database itself
     #   (db_default), so rows inserted without a value, even by raw SQL, get it.
     # - LowercaseCharField stores it trimmed and lower case; empty input becomes "mitra".
