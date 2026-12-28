@@ -22,7 +22,7 @@ from chatbot.views import api_views
 from chatbot.views.bhashini_views import text_speech_view, speech_text, text_translation_view, text_transliterate_view
 from chatbot.views.chat_view import save_chats_view, create_chatsession, save_ptm_chats, non_llm_chat_view
 from chatbot.views.drf_views import CompanyChatListCreateView, CompanyChatRetrieveUpdateDestroyView, \
-    CompanyBotListCreateView, CompanyBotRetrieveUpdateDestroyView, ProfileListCreateView, \
+    CompanyBotListView, CompanyBotRetrieveView, ProfileListCreateView, \
     ProfileRetrieveUpdateDestroyView, ChatSessionListCreateView, ChatSessionRetrieveUpdateDestroyView, \
     ChatSessionRetrieveUpdateDestroyViewSession, BotVernacularListCreateView, BotVernacularRetrieveUpdateDestroyView, \
     FlowImageConfigView, FlowLanguagesView, FlowConnectionInfoView
@@ -64,9 +64,8 @@ urlpatterns = [
     path('api/companychat/<int:pk>/', CompanyChatRetrieveUpdateDestroyView.as_view(),
          name='companychat-retrieve-update-destroy'),
 
-    path('api/companybot/', CompanyBotListCreateView.as_view(), name='companybot-list-create'),
-    path('api/companybot/<int:pk>/', CompanyBotRetrieveUpdateDestroyView.as_view(),
-         name='companybot-retrieve-update-destroy'),
+    path('api/companybot/', CompanyBotListView.as_view(), name='companybot-list'),
+    path('api/companybot/<int:pk>/', CompanyBotRetrieveView.as_view(), name='companybot-retrieve'),
 
     path('api/bot_vernacular/', BotVernacularListCreateView.as_view(), name='bot_vernacular-list-create'),
     path('api/bot_vernacular/<int:pk>/', BotVernacularRetrieveUpdateDestroyView.as_view(),

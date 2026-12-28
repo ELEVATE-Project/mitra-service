@@ -27,14 +27,16 @@ class CompanyChatRetrieveUpdateDestroyView(generics.RetrieveUpdateAPIView):
     serializer_class = CompanyChatSerializer
 
 
-class CompanyBotListCreateView(generics.ListCreateAPIView):
+class CompanyBotListView(generics.ListAPIView):
+    """Read-only (GET). Bots are managed via Django admin, never through this guest route."""
     queryset = CompanyBot.objects.all()
     serializer_class = CompanyBotSerializer
     filter_backends = [django_filters.rest_framework.DjangoFilterBackend]
     filterset_fields = ['name', 'company__name', 'llm_model', 'company__slug', 'route']
 
 
-class CompanyBotRetrieveUpdateDestroyView(generics.RetrieveUpdateAPIView):
+class CompanyBotRetrieveView(generics.RetrieveAPIView):
+    """Read-only (GET). Bots are managed via Django admin, never through this guest route."""
     queryset = CompanyBot.objects.all()
     serializer_class = CompanyBotSerializer
 
