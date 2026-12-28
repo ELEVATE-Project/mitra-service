@@ -1,10 +1,14 @@
 import logging
 
-from jinja2 import Template, TemplateError
+from jinja2 import TemplateError
+from jinja2.sandbox import SandboxedEnvironment
 
 from chatbot.models import LLMProvider
 
 logger = logging.getLogger('django')
+
+# Sandboxed: prompts are stored/editable data, so templates must not reach Python internals.
+_jinja_env = SandboxedEnvironment()
 
 
 class PromptBuilder:
@@ -15,11 +19,15 @@ class PromptBuilder:
         """Return the session's injected context dict (`session_context['context']`), or None when absent.
 
         Only external-app sessions carry a context; native sessions return None.
+        Non-dict or empty context is treated as absent.
         """
         session_context = getattr(chat_session, 'session_context', None)
         if not isinstance(session_context, dict):
             return None
-        return session_context.get('context') or None
+        context = session_context.get('context')
+        if not isinstance(context, dict) or not context:
+            return None
+        return context
 
     @staticmethod
     def render_variables_in_prompt(prompt, context):
@@ -31,7 +39,7 @@ class PromptBuilder:
         if not prompt or not context:
             return prompt
         try:
-            return Template(prompt).render(context)
+            return _jinja_env.from_string(prompt).render(context)
         except TemplateError as e:
             logger.error(f"Failed to render prompt variables (keys: {list(context.keys())}): {e}")
             raise
