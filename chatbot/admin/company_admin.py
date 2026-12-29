@@ -101,7 +101,7 @@ class CompanyStateMachineAdmin(InlineActionsMixin, admin.StackedInline):
             'classes': ('collapse',),
             'fields': (
                 'postprocess_type', 'postprocess_output_mode',
-                'postprocess_prompt', 'skip_to_step',
+                'postprocess_prompt', 'skip_to_step', 'postprocess_bot'
             ),
         }),
         ('Validation', {
