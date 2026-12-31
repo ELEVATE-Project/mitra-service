@@ -7,6 +7,7 @@ from chatbot.utils.shikshalokam_mitra_utils import get_stored_conversation, get_
 from chatbot.utils.shikshalokam_story_utils import save_shikshalokam_story, save_project_story
 from chatbot.utils.story_llama_utils import translate_field
 from chatbot.utils.story_utils.common.generic_story_tasks import save_generic_story
+from chatbot.services.core.prompt_builder import PromptBuilder
 from chatbot.utils.story_utils.get_story_prompts import get_creation_promt, get_tool_values, get_validation_prompt
 from chatbot.utils.story_utils.story_llm import generate_story_llm, validate_story_llm
 from rest_framework.exceptions import NotFound
@@ -44,7 +45,8 @@ def create_story_object(profile_id, session, access_token, flow, language='en'):
         chat_session = ChatSession.objects.get(session=session)
 
         formatted_content_prompt, formatted_story_prompt, tag_context, project_data = get_creation_promt(
-            company_bot=company_bot, profile=profile
+            company_bot=company_bot, profile=profile,
+            prompt_context=PromptBuilder.get_prompt_context(chat_session)
         )
 
         pprint({
@@ -282,7 +284,10 @@ def generate_story(profile_id, session, access_token, flow, language='en'):
 
             chat_session = ChatSession.objects.get(session=session)
 
-            formatted_content_prompt, formatted_story_prompt, tag_context, project_data = get_creation_promt(company_bot=company_bot, profile=profile_data)
+            formatted_content_prompt, formatted_story_prompt, tag_context, project_data = get_creation_promt(
+                company_bot=company_bot, profile=profile_data,
+                prompt_context=PromptBuilder.get_prompt_context(chat_session)
+            )
 
             intro_to_pass = None
 
