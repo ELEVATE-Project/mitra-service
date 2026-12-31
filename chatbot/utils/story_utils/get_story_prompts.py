@@ -2,11 +2,13 @@ from jinja2 import Template
 import json_repair
 from chatbot.models import Profile, LLMProvider, Role
 from chatbot.models.geo_models import ProfileAddress
+from chatbot.services.core.prompt_builder import PromptBuilder
 from chatbot.utils.sql_utils import get_todays_date
 
 
-def get_creation_promt(company_bot, profile):
-    context = company_bot.context
+def get_creation_promt(company_bot, profile, prompt_context=None):
+    # Same session-context rendering as the WS chat flow; no-op when prompt_context is None.
+    context = PromptBuilder.render_variables_in_prompt(company_bot.context, prompt_context)
 
 
     address = []
